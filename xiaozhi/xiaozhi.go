@@ -68,6 +68,20 @@ func setState(s core.State) {
 			st.ActivationMessage = ""
 		}
 	})
+	// 状态提示推到外壳那行：连接中 / 正在听。
+	// app.Send 会走 UDP 广播，放在锁外面发。
+	echoState(s.String())
+}
+
+// echoState 挑出需要提示的状态刷到 ECHO 行上。
+// thinking/speaking 那行归 echoText 的对话文本管，这里不碰。
+func echoState(state string) {
+	switch state {
+	case "connecting":
+		app.Send("ECHO 连接中…")
+	case "listening":
+		app.Send("ECHO 正在听…")
+	}
 }
 
 // Start 启动后台会话（已经在跑就先停）。
@@ -96,6 +110,8 @@ func Start(opts Options) error {
 	update(func(st *Status) {
 		*st = Status{State: "connecting", Running: true, UpdatedAt: time.Now().Unix()}
 	})
+	// 拉起来这一下离解析 OTA 还有几秒，先把"连接中"刷出去
+	echoState("connecting")
 
 	go func() {
 		defer func() {
@@ -498,6 +514,8 @@ func runOnce(ctx context.Context, opts Options, endpoint core.Endpoint, interrup
 		if paused && !player.IsStop {
 			player.Resume()
 		}
+		// 会话结束，把 ECHO 行还给正在播的歌名（没在播就什么都不发）
+		echoNowPlaying()
 	}()
 
 	deps := core.Deps{
@@ -546,6 +564,18 @@ func echoText(kind, text string) {
 		app.Send("ECHO 你：" + line)
 	case "tts":
 		app.Send("ECHO " + line)
+	}
+}
+
+// echoNowPlaying 把 ECHO 行还给正在播的歌名。
+// ws 一断，一轮会话就走到头，之前被暂停的音乐也跟着恢复，
+// 那行还停在最后一句对话文本上，得刷回歌名。没在播就什么都不发。
+func echoNowPlaying() {
+	if player.IsStop {
+		return
+	}
+	if name := strings.TrimSpace(player.NowPlaying); name != "" {
+		app.Send("ECHO " + name)
 	}
 }
 
