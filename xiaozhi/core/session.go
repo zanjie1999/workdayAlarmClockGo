@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -90,6 +92,8 @@ type Options struct {
 	ClientID string
 	// Interrupt 播报中收到唤醒（或按键打断）时发信号；nil 表示不支持打断
 	Interrupt <-chan struct{}
+	// TalkInterrupt 播报中检测到有人说话（音量突增）就打断
+	TalkInterrupt bool
 }
 
 // Deps 会话的外部依赖，全部可替换，方便单测。
@@ -125,6 +129,22 @@ const (
 	drainTimeout = 60 * time.Second
 	// mcpLegacyVersion 只声明旧版 MCP，网关就不会发 server/discover
 	mcpLegacyVersion = "2024-11-05"
+)
+
+// 采集侧的行为参数，尽量对齐 Android：
+//   - 说话时把静默计时往后推（RMS≥700，最快每 800ms 一次）
+//   - 播报期间判「有人在说话」：240ms 窗口里至少 180ms 超过 300
+const (
+	voiceRMSThreshold   = 700.0
+	levelResetInterval  = 800 * time.Millisecond
+	interruptMinRMS     = 300.0
+	interruptWindowSize = 4 // 4 × 60ms = 240ms
+	interruptHitCount   = 3 // 180ms
+	interruptGuard      = 300 * time.Millisecond
+	interruptFlushGuard = 400 * time.Millisecond
+	interruptCooldown   = 1500 * time.Millisecond
+	prerollFrames       = 8 // 480ms，打断后补发最近 3 帧
+	prerollSendFrames   = 3
 )
 
 // Run 跑一次完整会话，阻塞到会话结束。
@@ -269,6 +289,26 @@ type session struct {
 	lastErr error
 	// stopAfterTurn 这轮播完就收场，不再续听（点歌类命令用）
 	stopAfterTurn bool
+
+	// 采集线程要读的状态，全部用原子量发布，避免跨线程读 s.state
+	stateAtomic     atomic.Int32
+	speakingSince   atomic.Int64 // 进入播报的时刻（UnixNano），0 表示没在播
+	lastFlushAt     atomic.Int64 // 最近一次丢弃播放的时刻，AEC 收敛期不判打断
+	lastInterruptAt atomic.Int64
+	lastLevelReset  atomic.Int64
+
+	// 以下只在采集线程里读写
+	detectorSince int64
+	rmsWindow     [interruptWindowSize]float64
+	rmsIdx        int
+	rmsCount      int
+
+	// 最近几帧原始 PCM，打断后补发进上行
+	prerollMu sync.Mutex
+	preroll   [][]int16
+
+	// 采集线程和控制器都可能编码（补发预滚），编码器不是并发安全的
+	encMu sync.Mutex
 }
 
 func (s *session) logf(format string, args ...any) {
@@ -294,6 +334,14 @@ func (s *session) readLoop() {
 	for {
 		frame, err := s.transport.Receive()
 		if err != nil {
+			// x/net 收到 close 帧一律回 io.EOF，拿不到 1000/1001。
+			// 这里把 close 帧当成服务端主动收场（和 Android 对 1000/1001 的处理一致），
+			// 不再重连；真正的网络断开会是别的错误，照旧走重连。
+			if errors.Is(err, io.EOF) {
+				s.logf("服务端关闭连接")
+				s.dispatch(SigStop{Reason: "服务端关闭连接"})
+				return
+			}
 			s.dispatch(SigTransportClosed{Reason: describeNetErr(err)})
 			return
 		}
@@ -387,10 +435,22 @@ func (s *session) downloadRate() int {
 
 // handle 执行一次迁移。返回 stop=true 表示会话结束。
 func (s *session) handle(sig Signal) (bool, error) {
+	// 采集到人声：listen 期间把静默计时往后推，不说满 8 秒就被掐掉
+	if _, ok := sig.(SigVoiceLevel); ok {
+		if s.machine.State() == StateListening {
+			s.startSilenceTimer(s.machine.SilenceTimeoutMs)
+		}
+		return false, nil
+	}
+
 	// 点歌类命令执行完，这轮播完就收场，不再续听
 	if _, ok := sig.(SigPlaybackDrained); ok && s.stopAfterTurn {
 		s.stopAfterTurn = false
 		sig = SigStop{Reason: "播放命令已执行"}
+	}
+	// 用户主动打断就是想接着说，别再收场（和 Android 的 interruptInternal 一致）
+	if _, ok := sig.(SigInterrupt); ok {
+		s.stopAfterTurn = false
 	}
 
 	// 断开/致命错误要先记下原因，迁移里只负责发副作用
@@ -421,6 +481,11 @@ func (s *session) handle(sig Signal) (bool, error) {
 		s.apply(eff)
 	}
 	s.setState(tr.To)
+
+	// 打断后把突增前那几帧补进上行，别把开头几个字丢了
+	if _, ok := sig.(SigInterrupt); ok && tr.To == StateListening {
+		s.flushPreroll()
+	}
 
 	// 播报文本结束 → 开始盯播放队列，队列空了才叫"这一轮说完了"
 	if _, ok := sig.(SigTtsStop); ok && tr.To == StateSpeaking {
@@ -453,6 +518,7 @@ func (s *session) apply(eff Effect) {
 	case EffectSendAbort:
 		s.sendText(AbortJSON(AbortReasonWakeWord))
 	case EffectFlushPlayback:
+		s.lastFlushAt.Store(time.Now().UnixNano())
 		s.deps.Audio.Flush()
 		s.stopDrain()
 	case EffectCancelSilence:
@@ -468,11 +534,19 @@ func (s *session) startCapture() {
 	if s.capturing || s.encoder == nil {
 		return
 	}
+	// 新一轮采集，打断判定的窗口从干净状态开始
+	s.rmsIdx = 0
+	s.rmsCount = 0
+	s.detectorSince = 0
 	err := s.deps.Audio.StartCapture(func(pcm []int16) {
 		if len(pcm) != FrameSamples {
 			return
 		}
+		s.observeLevel(pcm)
+		s.pushPreroll(pcm)
+		s.encMu.Lock()
 		pkt, encErr := s.encoder.Encode(pcm)
+		s.encMu.Unlock()
 		if encErr != nil || len(pkt) == 0 {
 			return
 		}
@@ -494,6 +568,117 @@ func (s *session) stopCapture() {
 	}
 	s.deps.Audio.StopCapture()
 	s.capturing = false
+}
+
+// observeLevel 在采集线程上跑：说话续静默计时 + 播报中按音量突增判打断。
+// 只做几次比较和环形写，任何耗时操作都会让采集缓冲溢出。
+func (s *session) observeLevel(pcm []int16) {
+	var sum float64
+	for _, v := range pcm {
+		f := float64(v)
+		sum += f * f
+	}
+	rms := math.Sqrt(sum / float64(len(pcm)))
+	now := time.Now()
+
+	// 说话就把静默计时往后推，不然长句会被掐断
+	if rms >= voiceRMSThreshold {
+		if now.UnixNano()-s.lastLevelReset.Load() >= int64(levelResetInterval) {
+			s.lastLevelReset.Store(now.UnixNano())
+			s.dispatch(SigVoiceLevel{})
+		}
+	}
+
+	// 只有播报中才判打断，且要开关打开
+	if !s.opt.TalkInterrupt {
+		return
+	}
+	if State(s.stateAtomic.Load()) != StateSpeaking {
+		return
+	}
+	since := s.speakingSince.Load()
+	if since == 0 {
+		return
+	}
+	if since != s.detectorSince {
+		s.detectorSince = since
+		s.rmsIdx = 0
+		s.rmsCount = 0
+	}
+	// 起播淡入、flush 后 AEC 重新收敛的窗口里不判
+	if now.UnixNano()-since < int64(interruptGuard) {
+		return
+	}
+	if last := s.lastFlushAt.Load(); last != 0 && now.UnixNano()-last < int64(interruptFlushGuard) {
+		s.rmsIdx = 0
+		s.rmsCount = 0
+		return
+	}
+	if last := s.lastInterruptAt.Load(); last != 0 && now.UnixNano()-last < int64(interruptCooldown) {
+		return
+	}
+
+	s.rmsWindow[s.rmsIdx] = rms
+	s.rmsIdx = (s.rmsIdx + 1) % interruptWindowSize
+	if s.rmsCount < interruptWindowSize {
+		s.rmsCount++
+	}
+	if s.rmsCount < interruptWindowSize {
+		return
+	}
+	hits := 0
+	for _, v := range s.rmsWindow {
+		if v > interruptMinRMS {
+			hits++
+		}
+	}
+	if hits < interruptHitCount {
+		return
+	}
+	s.lastInterruptAt.Store(now.UnixNano())
+	s.logf("音量突增（%d/%d 帧超阈），打断播报", hits, interruptWindowSize)
+	s.dispatch(SigInterrupt{})
+}
+
+// pushPreroll 记住最近几帧原始音频，打断后补发用。
+func (s *session) pushPreroll(pcm []int16) {
+	cp := make([]int16, len(pcm))
+	copy(cp, pcm)
+	s.prerollMu.Lock()
+	s.preroll = append(s.preroll, cp)
+	if len(s.preroll) > prerollFrames {
+		s.preroll = s.preroll[len(s.preroll)-prerollFrames:]
+	}
+	s.prerollMu.Unlock()
+}
+
+// flushPreroll 把突增前那几帧编好发出去。控制器线程调用，和采集线程共用编码器，要加锁。
+func (s *session) flushPreroll() {
+	if s.encoder == nil {
+		return
+	}
+	s.prerollMu.Lock()
+	n := len(s.preroll)
+	if n > prerollSendFrames {
+		n = prerollSendFrames
+	}
+	frames := make([][]int16, n)
+	copy(frames, s.preroll[len(s.preroll)-n:])
+	s.preroll = s.preroll[:0]
+	s.prerollMu.Unlock()
+
+	for _, f := range frames {
+		s.encMu.Lock()
+		pkt, err := s.encoder.Encode(f)
+		s.encMu.Unlock()
+		if err != nil || len(pkt) == 0 {
+			continue
+		}
+		_ = s.transport.SendBinary(pkt)
+	}
+	if len(frames) > 0 {
+		s.logf("补发打断前 %dms 语音", len(frames)*FrameDurationMs)
+	}
 }
 
 func (s *session) sendText(payload []byte) {
@@ -668,7 +853,16 @@ func (s *session) setState(st State) {
 	if s.state == st {
 		return
 	}
+	prev := s.state
 	s.state = st
+	s.stateAtomic.Store(int32(st))
+	if st == StateSpeaking {
+		if prev != StateSpeaking {
+			s.speakingSince.Store(time.Now().UnixNano())
+		}
+	} else {
+		s.speakingSince.Store(0)
+	}
 	if s.deps.OnState != nil {
 		s.deps.OnState(st)
 	}

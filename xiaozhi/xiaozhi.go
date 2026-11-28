@@ -159,6 +159,9 @@ func Stop() {
 // 没开唤醒（或这台机器没有唤醒引擎）：拉起后直接连，出错按退避重试。
 func runLoop(ctx context.Context, opts Options, trig chan struct{}) {
 	logf := func(s string) { log.Println("小智：", s) }
+	// 不管因为什么退出（停止、出错、正常收场），都把自己拉起来的四麦前端收掉，
+	// 否则它会一直挂在后台吃 30%+ 的单核。
+	defer stopFrontEndServer()
 
 	// 播报中再喊唤醒词 → 打断；待机时喊 → 开始新一轮
 	interrupt := make(chan struct{}, 1)
@@ -167,6 +170,8 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}) {
 	if opts.Cfg.WakeEnabled {
 		if rnsWakeAvailable() {
 			wake := startWakeWatcher(logf, func() {
+				// 先给个「咚叮」，和 Android 一样
+				go playWakeChime(logf)
 				if sessionActive.Load() {
 					signalInterrupt(ctx, interrupt)
 					return
@@ -184,7 +189,10 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}) {
 		signalTrigger(ctx, trig)
 	}
 
-	backoff := 3 * time.Second
+	// OTA 下发的连接配置缓存在进程内：和 Android 一样，配对/绑定之后
+	// 正常的唤醒不用每次再问一遍 OTA。
+	var cache endpointCache
+	attempts := 0
 	for {
 		if ctx.Err() != nil {
 			return
@@ -202,29 +210,53 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}) {
 			}
 		}
 
-		endpoint, err := resolveEndpoint(ctx, opts.Cfg, opts.Version, opts.BoardName)
-		if err != nil {
-			if ctx.Err() != nil {
-				return
+		var endpoint core.Endpoint
+		usedCache := false
+		if strings.TrimSpace(opts.Cfg.Token) == "" && cache.valid(opts.Cfg.DeviceMac) {
+			endpoint = core.Endpoint{URL: cache.ws, Token: cache.token}
+			usedCache = true
+			logf("复用上次 OTA 下发的连接配置，跳过 OTA")
+		} else {
+			ep, err := resolveEndpoint(ctx, opts.Cfg, opts.Version, opts.BoardName)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				update(func(st *Status) { st.Error = err.Error() })
+				log.Println("小智：", err)
+				attempts++
+				if attempts > maxReconnect {
+					if waitWake {
+						logf(fmt.Sprintf("连续失败 %d 次，等下次唤醒再试", attempts))
+						attempts = 0
+						cache = endpointCache{}
+						continue
+					}
+					return
+				}
+				if !sleepCtx(ctx, retryDelay(attempts)) {
+					return
+				}
+				continue
 			}
-			update(func(st *Status) { st.Error = err.Error() })
-			log.Println("小智：", err)
-			if !sleepCtx(ctx, backoff) {
-				return
+			endpoint = ep
+			if strings.TrimSpace(opts.Cfg.Token) == "" {
+				cache = endpointCache{ws: ep.URL, token: ep.Token, mac: opts.Cfg.DeviceMac}
 			}
-			if backoff < 30*time.Second {
-				backoff *= 2
-			}
-			continue
 		}
-		backoff = 3 * time.Second
 
-		err = runOnce(ctx, opts, endpoint, interrupt)
+		err := runOnce(ctx, opts, endpoint, interrupt)
+		if !waitWake {
+			// 没开唤醒时，这个进程只在会话期间有用；会话一结束就收掉，
+			// 重连时 startRNSCapture 会自己再拉起来。
+			stopFrontEndServer()
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		if err == nil {
-			// 正常收场（服务端 goodbye 或静默超时）
+			// 正常收场（服务端 goodbye / 关闭连接 / 静默超时）
+			attempts = 0
 			update(func(st *Status) {
 				st.State = "idle"
 				st.ActivationCode = ""
@@ -236,15 +268,53 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}) {
 			continue
 		}
 
+		// 拿缓存配置没连上：多半服务端换了 token，丢掉缓存下次重新问 OTA
+		if usedCache {
+			cache = endpointCache{}
+			logf("缓存配置连不上，下次重新问 OTA")
+		}
 		update(func(st *Status) { st.Error = err.Error() })
 		log.Println("小智会话结束：", err)
-		if !sleepCtx(ctx, backoff) {
+		attempts++
+		if attempts > maxReconnect {
+			if waitWake {
+				logf(fmt.Sprintf("连续失败 %d 次，等下次唤醒再试", attempts))
+				attempts = 0
+				cache = endpointCache{}
+				continue
+			}
 			return
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
+		if !sleepCtx(ctx, retryDelay(attempts)) {
+			return
 		}
 	}
+}
+
+// maxReconnect 一轮会话里最多连续重试几次，和 Android 的 MAX_RECONNECT 一致。
+const maxReconnect = 5
+
+// endpointCache 进程内缓存的 OTA 连接配置，换 MAC 即失效。
+type endpointCache struct {
+	ws    string
+	token string
+	mac   string
+}
+
+func (c endpointCache) valid(mac string) bool {
+	return c.ws != "" && c.mac == mac
+}
+
+// retryDelay 1s、2s、4s… 最多 16s。
+func retryDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	d := time.Second << uint(attempt-1)
+	if d > 16*time.Second {
+		d = 16 * time.Second
+	}
+	return d
 }
 
 // signalInterrupt 让正在进行的这轮把话停掉、重新听。
@@ -265,13 +335,18 @@ func signalTrigger(ctx context.Context, ch chan struct{}) {
 	}
 }
 
-// resolveEndpoint 决定这次连哪儿：手动模式直接连，自动模式问 OTA（未绑定就等配对）。
+// resolveEndpoint 决定这次连哪儿。
+// 与 Android 的 resolveEndpointAndConnect 一致：填了 Token 就直接连设置里的 ws 地址，
+// 只有没 Token 时才走 OTA（官方服务器换连接地址 / 拿配对码）。
 func resolveEndpoint(ctx context.Context, cfg conf.XiaozhiSettings, version, board string) (core.Endpoint, error) {
+	if strings.TrimSpace(cfg.Token) != "" {
+		return core.Endpoint{URL: cfg.WsUrl, Token: cfg.Token}, nil
+	}
 	if strings.TrimSpace(board) == "" {
 		board = boardName()
 	}
 	client := &core.OtaClient{
-		OtaURL:     cfg.OtaUrl,
+		OtaURL:     conf.XiaozhiOtaDefault,
 		DeviceMac:  cfg.DeviceMac,
 		ClientID:   cfg.ClientId,
 		AppVersion: version,
@@ -284,7 +359,10 @@ func resolveEndpoint(ctx context.Context, cfg conf.XiaozhiSettings, version, boa
 	if err != nil {
 		return core.Endpoint{}, err
 	}
-	if res.WsURL != "" {
+	// 和 Android 的 interpret 一致：先看有没有 activation 段。
+	// 未绑定时 OTA 会同时下发 websocket（token=test-token）和 activation，
+	// 只看 WsURL 非空会把未绑定当成已绑定，直接连 test-token 必然失败。
+	if res.Activation == nil && res.WsURL != "" {
 		return core.Endpoint{URL: res.WsURL, Token: res.Token}, nil
 	}
 	if res.Activation == nil {
@@ -327,12 +405,17 @@ func CheckActivation(ctx context.Context, opts Options) (ActivationResult, error
 	cfg.DeviceMac = conf.Cfg.Xiaozhi.DeviceMac
 	cfg.ClientId = conf.Cfg.Xiaozhi.ClientId
 
+	// 与 Android 的 requestActivation 一致：填了 Token 就不需要激活。
+	if strings.TrimSpace(cfg.Token) != "" {
+		return ActivationResult{Activated: true, Message: "已配置 Token，无需激活"}, nil
+	}
+
 	board := opts.BoardName
 	if strings.TrimSpace(board) == "" {
 		board = boardName()
 	}
 	client := &core.OtaClient{
-		OtaURL:     cfg.OtaUrl,
+		OtaURL:     conf.XiaozhiOtaDefault,
 		DeviceMac:  cfg.DeviceMac,
 		ClientID:   cfg.ClientId,
 		AppVersion: opts.Version,
@@ -342,11 +425,14 @@ func CheckActivation(ctx context.Context, opts Options) (ActivationResult, error
 	if err != nil {
 		return ActivationResult{}, err
 	}
-	if res.WsURL != "" {
-		return ActivationResult{Activated: true}, nil
-	}
+	// 与 Android 的 interpret 完全一致：先判 activation 段。
+	// 官方 OTA 对未绑定设备也会下发 websocket 段（token=test-token），
+	// 若先判 WsURL 非空，任何设备都会显示"已激活"。
 	if res.Activation != nil {
 		return ActivationResult{Code: res.Activation.Code, Message: res.Activation.Message}, nil
+	}
+	if res.WsURL != "" {
+		return ActivationResult{Activated: true}, nil
 	}
 	return ActivationResult{}, errors.New("OTA 没给连接地址，也没给配对码")
 }
@@ -405,6 +491,7 @@ func runOnce(ctx context.Context, opts Options, endpoint core.Endpoint, interrup
 		DeviceID:         opts.Cfg.DeviceMac,
 		ClientID:         opts.Cfg.ClientId,
 		Interrupt:        interrupt,
+		TalkInterrupt:    opts.Cfg.TalkInterrupt,
 	}, deps)
 }
 

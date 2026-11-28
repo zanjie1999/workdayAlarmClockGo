@@ -661,25 +661,16 @@ func Init(urlPrefix string) *gin.Engine {
 		})
 	})
 
-	// 小智：运行状态，页面轮询这个（配对码也在这里）
-	root.GET("/xiaozhistatus", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{
-			"available": xiaozhi.Available(),
-			"enabled":   conf.Cfg.Xiaozhi.Enabled,
-			"status":    xiaozhi.Current(),
-		})
-	})
-
 	// 小智：保存设置。只传需要改的字段，其余保持不变；改完立即按新配置重连。
-	// GET /xiaozhiset?enabled=1&mode=auto&autoContinue=1&silenceTimeoutMs=8000
+	// GET /xiaozhiset?enabled=1&wsUrl=wss://...&autoContinue=1&silenceTimeoutMs=8000
 	root.GET("/xiaozhiset", func(c *gin.Context) {
 		x := conf.NormalizeXiaozhi(conf.Cfg.Xiaozhi)
 
 		if v := c.Query("enabled"); v != "" {
 			x.Enabled = queryBool(v)
 		}
-		if v := c.Query("otaUrl"); v != "" {
-			x.OtaUrl = v
+		if v := c.Query("wsUrl"); v != "" {
+			x.WsUrl = v
 		}
 		// token 只在传了非空值时覆盖，避免页面读不到就把已保存的冲掉
 		if v := strings.TrimSpace(c.Query("token")); v != "" {
@@ -687,6 +678,9 @@ func Init(urlPrefix string) *gin.Engine {
 		}
 		if v := c.Query("wakeEnabled"); v != "" {
 			x.WakeEnabled = queryBool(v)
+		}
+		if v := c.Query("talkInterrupt"); v != "" {
+			x.TalkInterrupt = queryBool(v)
 		}
 		if v := c.Query("autoContinue"); v != "" {
 			x.AutoContinue = queryBool(v)

@@ -293,10 +293,12 @@ func Init() {
 	}
 	// 老配置文件没有 eq 字段或只有一段，统一整理成三段
 	Cfg.Eq = NormalizeEQ(Cfg.Eq)
-	// 老配置文件没有 xiaozhi 字段，统一回落默认值
+	// 小智配置做格式归一化（ws 地址空值回默认等）
 	Cfg.Xiaozhi = NormalizeXiaozhi(Cfg.Xiaozhi)
 	// 老配置文件没有音乐来源字段，统一回落网易云
 	Cfg.MusicApi = NormalizeMusicApi(Cfg.MusicApi)
+	// 设备身份必须有：MAC / ClientId 为空就随机生成并写回
+	EnsureXiaozhiIdentity()
 }
 
 // 保存配置

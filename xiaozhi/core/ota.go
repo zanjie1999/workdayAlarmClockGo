@@ -167,10 +167,15 @@ func (c *OtaClient) PollActivation(ctx context.Context, body []byte, interval ti
 	if interval <= 0 {
 		interval = 3 * time.Second
 	}
+	// 和 Android 一致：最多等 100 轮（约 5 分钟），别无限轮询
+	const maxAttempts = 100
 	current := ""
-	for {
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		res, err := c.Request(ctx, body)
-		if err == nil && res.WsURL != "" {
+		// 官方固件只按"有没有 activation 段"判断是否要激活：
+		// 未绑定时 OTA 会同时给 websocket（token=test-token）和 activation，
+		// 所以不能看 WsURL 非空就当成已绑定。
+		if err == nil && res.Activation == nil && res.WsURL != "" {
 			c.logf("设备已绑定，拿到连接地址")
 			return res, nil
 		}
@@ -205,4 +210,5 @@ func (c *OtaClient) PollActivation(ctx context.Context, body []byte, interval ti
 		case <-time.After(interval):
 		}
 	}
+	return nil, errors.New("等待绑定超时，请重新唤醒")
 }

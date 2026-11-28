@@ -61,6 +61,8 @@ type (
 	SigPlaybackDrained struct{}
 	// SigSilenceTimeout 静默超时
 	SigSilenceTimeout struct{}
+	// SigVoiceLevel 采集到足够大的声音：listen 期间用来把静默计时往后推
+	SigVoiceLevel struct{}
 	// SigInterrupt 打断当前这轮（双击/唤醒词）
 	SigInterrupt struct{}
 	// SigStop 主动结束
@@ -81,6 +83,7 @@ func (SigTtsSentence) signalName() string     { return "tts_sentence" }
 func (SigTtsStop) signalName() string         { return "tts_stop" }
 func (SigPlaybackDrained) signalName() string { return "playback_drained" }
 func (SigSilenceTimeout) signalName() string  { return "silence_timeout" }
+func (SigVoiceLevel) signalName() string      { return "voice_level" }
 func (SigInterrupt) signalName() string       { return "interrupt" }
 func (SigStop) signalName() string            { return "stop" }
 func (SigTransportClosed) signalName() string { return "transport_closed" }

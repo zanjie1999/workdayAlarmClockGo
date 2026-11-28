@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="format-detection" content="telephone=no" />
-    <title>小智</title>
+    <title>小智AI</title>
     <link rel="stylesheet" href="/static/style.css">
     <style>
         /* 激活结果显示：配对码要在大半米外也看得清 */
@@ -96,7 +96,7 @@
                 <span class="ui-label">启用</span>
                 <div class="ui-ctl">
                     <input type="checkbox" id="enabled">
-                    <span class="hint">开启后自动连接并等待唤醒</span>
+                    <span class="hint"></span>
                 </div>
             </div>
             <div class="ui-row">
@@ -106,10 +106,17 @@
                     <span class="hint">待机时喊「小度小度」唤醒</span>
                 </div>
             </div>
-            <div class="ui-row-stack">
-                <span class="ui-label">服务器地址</span>
+            <div class="ui-row">
+                <span class="ui-label">说话打断</span>
                 <div class="ui-ctl">
-                    <input type="text" id="otaUrl" placeholder="https://api.tenclass.net/xiaozhi/ota/">
+                    <input type="checkbox" id="talkInterrupt">
+                    <span class="hint">播报中时直接开口就能打断</span>
+                </div>
+            </div>
+            <div class="ui-row-stack">
+                <span class="ui-label">WebSocket 地址</span>
+                <div class="ui-ctl">
+                    <input type="text" id="wsUrl" placeholder="wss://api.tenclass.net/xiaozhi/v1/">
                 </div>
             </div>
             <div class="ui-row-stack">
@@ -125,8 +132,7 @@
                 </div>
             </div>
             <p class="ui-hint">
-                服务端按这个 MAC 认设备，第一次会自动随机生成并存进配置。<br>
-                唤醒词固定为「小度小度」，用的是音箱自带的唤醒模型。
+                唯一标识，默认随机<br>
             </p>
             <div class="ui-row ui-row-end">
                 <div class="ui-ctl">
@@ -199,11 +205,12 @@ function showStatus(st) {
     $('errText').textContent = st.error ? '错误：' + st.error : '';
 }
 
-function poll() {
-    api('/xiaozhistatus?t=' + Date.now(), function (d) {
-        if (!d) return;
+function refreshStatus(done) {
+    api('/xiaozhi?t=' + Date.now(), function (d) {
+        if (!d) { if (done) done(); return; }
         available = !!d.available;
         showStatus(d.status);
+        if (done) done();
     });
 }
 
@@ -214,7 +221,8 @@ function load() {
         var c = d.cfg || {};
         $('enabled').checked = !!c.enabled;
         $('wakeEnabled').checked = !!c.wakeEnabled;
-        $('otaUrl').value = c.otaUrl || '';
+        $('talkInterrupt').checked = !!c.talkInterrupt;
+        $('wsUrl').value = c.wsUrl || '';
         $('deviceMac').value = c.deviceMac || '';
         $('token').value = '';
         $('token').placeholder = d.hasToken ? '已设置，留空表示不修改' : '未设置';
@@ -229,7 +237,8 @@ function save() {
     if (!available) { msg('当前版本不支持小智'); return; }
     var q = 'enabled=' + ($('enabled').checked ? 1 : 0)
         + '&wakeEnabled=' + ($('wakeEnabled').checked ? 1 : 0)
-        + '&otaUrl=' + encodeURIComponent($('otaUrl').value)
+        + '&talkInterrupt=' + ($('talkInterrupt').checked ? 1 : 0)
+        + '&wsUrl=' + encodeURIComponent($('wsUrl').value)
         + '&deviceMac=' + encodeURIComponent($('deviceMac').value);
     // token 空着就不传，避免把已保存的冲掉
     if ($('token').value) {
@@ -269,7 +278,7 @@ function checkActivation() {
         }
         if (d.activated) {
             el.className = 'ok';
-            el.textContent = '已激活';
+            el.textContent = d.message || '已激活';
             return;
         }
         if (d.code) {
@@ -288,19 +297,18 @@ function startSession() {
     if (!available) { msg('当前版本不支持小智'); return; }
     api('/xiaozhistart', function (d) {
         msg(d && d.ok ? '已启动' : '启动失败');
-        poll();
+        refreshStatus();
     });
 }
 
 function stopSession() {
     api('/xiaozhistop', function () {
         msg('已结束');
-        poll();
+        refreshStatus();
     });
 }
 
 load();
-setInterval(poll, 2000);
 </script>
 </body>
 </html>

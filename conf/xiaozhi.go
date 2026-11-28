@@ -14,8 +14,8 @@ import (
 type XiaozhiSettings struct {
 	// Enabled 总开关，开启后后台自动连接并监听
 	Enabled bool `json:"enabled"`
-	// OtaUrl 官方 OTA 地址，用它换连接地址和 token，也用来拿配对码
-	OtaUrl string `json:"otaUrl"`
+	// WsUrl WebSocket 地址，页面里给用户填的就是这个；填了 Token 就直接连它
+	WsUrl string `json:"wsUrl"`
 	// Token 手动指定时的鉴权 token，正常由 OTA 下发
 	Token string `json:"token"`
 	// DeviceMac 设备身份，服务端按它认设备；空表示还没生成
@@ -30,6 +30,8 @@ type XiaozhiSettings struct {
 	PauseMedia bool `json:"pauseMedia"`
 	// WakeEnabled 语音唤醒开关；关掉后只能手动开始会话
 	WakeEnabled bool `json:"wakeEnabled"`
+	// TalkInterrupt 播报中检测到有人说话就打断，重新聆听
+	TalkInterrupt bool `json:"talkInterrupt"`
 }
 
 const (
@@ -44,17 +46,13 @@ const (
 const (
 	// XiaozhiMode 会话模式，官方协议里的 auto
 	XiaozhiMode = "auto"
-	// XiaozhiMinSilenceMs 静默超时下限
-	XiaozhiMinSilenceMs = 1000
-	// XiaozhiMaxSilenceMs 静默超时上限
-	XiaozhiMaxSilenceMs = 60000
 )
 
 // DefaultXiaozhi 默认配置：关闭、走官方服务器、自动模式。
 func DefaultXiaozhi() XiaozhiSettings {
 	return XiaozhiSettings{
 		Enabled:          false,
-		OtaUrl:           XiaozhiOtaDefault,
+		WsUrl:            XiaozhiWsDefault,
 		Token:            "",
 		DeviceMac:        "",
 		ClientId:         "",
@@ -62,37 +60,44 @@ func DefaultXiaozhi() XiaozhiSettings {
 		SilenceTimeoutMs: 8000,
 		PauseMedia:       true,
 		WakeEnabled:      false,
+		TalkInterrupt:    false,
 	}
 }
 
-// NormalizeXiaozhi 把配置整理成合法值。
-// 老配置文件没有这个字段时全是零值，靠这里回落默认；越界的数值统一夹取，
-// 免得手改 json 或拼错参数把会话搞成连不上又看不出原因。
+// NormalizeXiaozhi 只做格式归一化，不替缺失字段补默认值——
+// 这是新功能，配置由 DefaultXiaozhi 生成，没有旧配置要兼容。
 func NormalizeXiaozhi(x XiaozhiSettings) XiaozhiSettings {
 	out := x
 
-	out.OtaUrl = NormalizeXiaozhiOtaUrl(x.OtaUrl)
-	if out.SilenceTimeoutMs < XiaozhiMinSilenceMs {
-		out.SilenceTimeoutMs = 8000
-	}
-	if out.SilenceTimeoutMs > XiaozhiMaxSilenceMs {
-		out.SilenceTimeoutMs = XiaozhiMaxSilenceMs
-	}
+	out.WsUrl = NormalizeXiaozhiWsUrl(x.WsUrl)
 	out.DeviceMac = NormalizeXiaozhiMac(x.DeviceMac)
 	out.Token = strings.TrimSpace(x.Token)
 	out.ClientId = strings.TrimSpace(x.ClientId)
 	return out
 }
 
-// NormalizeXiaozhiOtaUrl 没写协议头时按 https 处理。
-func NormalizeXiaozhiOtaUrl(raw string) string {
+// NormalizeXiaozhiWsUrl 照 Android 的 normalizeWsUrl：
+// http(s) 换成 ws(s)，没写协议头按 wss，主机后没有路径就补个斜杠。
+// ws 地址是用户唯一要填的服务端地址，空值时回落到官方默认。
+func NormalizeXiaozhiWsUrl(raw string) string {
 	url := strings.TrimSpace(raw)
 	if url == "" {
-		return XiaozhiOtaDefault
+		return XiaozhiWsDefault
 	}
 	lower := strings.ToLower(url)
-	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
-		url = "https://" + url
+	switch {
+	case strings.HasPrefix(lower, "https://"):
+		url = "wss://" + url[len("https://"):]
+	case strings.HasPrefix(lower, "http://"):
+		url = "ws://" + url[len("http://"):]
+	case strings.HasPrefix(lower, "wss://"), strings.HasPrefix(lower, "ws://"):
+	default:
+		url = "wss://" + url
+	}
+	if i := strings.Index(url, "://"); i >= 0 {
+		if !strings.Contains(url[i+3:], "/") {
+			url += "/"
+		}
 	}
 	return url
 }

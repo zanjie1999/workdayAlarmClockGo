@@ -28,6 +28,10 @@ static void *g_handle;
 static wx_init_fn g_init;
 static wx_int_fn g_set_angle;
 static wx_int_fn g_set_wakeup;
+// 库里有断言：user_data 不能为 NULL（client.cpp:115），
+// 回调里我们也不用它。给一块零初始化的静态缓冲占位，别用单个 int——
+// 万一库往里存的是个小结构体，4 字节会被写穿。
+static char g_user_data_dummy[64];
 
 // wx_rns_open 打开客户端库并取符号，返回 0 表示成功。
 static int wx_rns_open(const char *path) {
@@ -50,9 +54,10 @@ static int wx_rns_open(const char *path) {
 }
 
 // wx_rns_start 注册回调并连上四麦前端服务。
-static void wx_rns_start(void *user) {
+// user_data 必须非空（库里有断言），这里固定传占位变量的地址。
+static void wx_rns_start(void) {
 	if (g_init != NULL) {
-		g_init(user, (wx_mic_cb)wxGoMicData);
+		g_init(&g_user_data_dummy, (wx_mic_cb)wxGoMicData);
 	}
 }
 
@@ -141,7 +146,7 @@ func startRNSCapture(onFrame func([]int16), logf func(string)) error {
 
 	// 必须放开锁再调：库有可能在 init 里就同步回调，持锁进来会自锁
 	if startNow {
-		C.wx_rns_start(nil)
+		C.wx_rns_start()
 		if logf != nil {
 			logf("已接入四麦前端：波束/降噪/AEC 由它处理")
 		}
