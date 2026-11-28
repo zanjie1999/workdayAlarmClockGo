@@ -730,18 +730,9 @@ func Init(urlPrefix string) *gin.Engine {
 		})
 	})
 
-	// 小智：手动开始/结束一次会话。已经在待机就直接触发，没起来才需要 Start。
+	// 小智：手动触发。会话中=打断，待机=开始一轮；后台没跑时返回 false。
 	root.GET("/xiaozhistart", func(c *gin.Context) {
-		if xiaozhi.Trigger() {
-			c.JSON(http.StatusOK, gin.H{"ok": true})
-			return
-		}
-		if err := xiaozhi.Start(xiaozhiOptions()); err != nil {
-			c.JSON(http.StatusOK, gin.H{"ok": false, "error": err.Error()})
-			return
-		}
-		xiaozhi.Trigger()
-		c.JSON(http.StatusOK, gin.H{"ok": true})
+		c.JSON(http.StatusOK, gin.H{"ok": xiaozhi.Trigger()})
 	})
 
 	root.GET("/xiaozhistop", func(c *gin.Context) {

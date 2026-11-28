@@ -281,6 +281,9 @@ type session struct {
 	draining     bool
 
 	capturing bool
+	// sendAudio 当前要不要把上行音频发给服务端。
+	// 说话打断开着时，THINKING/SPEAKING 期间录音保持、只把上行关掉。
+	sendAudio atomic.Bool
 	textSink  func(kind, text string)
 	// rate 服务端下发的播放采样率，0 表示还没握手。
 	// 读线程和控制器线程都会碰，用原子量避免竞争。
@@ -531,6 +534,7 @@ func (s *session) apply(eff Effect) {
 }
 
 func (s *session) startCapture() {
+	s.sendAudio.Store(true)
 	if s.capturing || s.encoder == nil {
 		return
 	}
@@ -544,6 +548,9 @@ func (s *session) startCapture() {
 		}
 		s.observeLevel(pcm)
 		s.pushPreroll(pcm)
+		if !s.sendAudio.Load() {
+			return
+		}
 		s.encMu.Lock()
 		pkt, encErr := s.encoder.Encode(pcm)
 		s.encMu.Unlock()
@@ -563,11 +570,27 @@ func (s *session) startCapture() {
 }
 
 func (s *session) stopCapture() {
+	s.sendAudio.Store(false)
 	if !s.capturing {
+		return
+	}
+	// 说话打断开着时，思考/播报期间只关上行、不关麦克风——
+	// AudioRecord 一关，打断判定就没数据可用了。
+	if s.opt.TalkInterrupt && s.keepRecording() {
+		s.logf("停止上行（录音保持，用于说话打断）")
 		return
 	}
 	s.deps.Audio.StopCapture()
 	s.capturing = false
+}
+
+// keepRecording 当前状态是否还需要麦克风继续跑（只为说话打断）。
+func (s *session) keepRecording() bool {
+	switch s.machine.State() {
+	case StateListening, StateThinking, StateSpeaking:
+		return true
+	}
+	return false
 }
 
 // observeLevel 在采集线程上跑：说话续静默计时 + 播报中按音量突增判打断。
@@ -889,7 +912,12 @@ func (s *session) cleanup() {
 	s.stopHelloTimer()
 	s.stopSilenceTimer()
 	s.stopDrain()
-	s.stopCapture()
+	// 收尾必须真停：stopCapture 在打断模式且仍在播报时会故意保留录音
+	s.sendAudio.Store(false)
+	if s.capturing {
+		s.deps.Audio.StopCapture()
+		s.capturing = false
+	}
 	if s.encoder != nil {
 		s.encoder.Close()
 	}

@@ -30,6 +30,8 @@ var (
 	running bool
 	// trigger 手动开始一轮对话的信号，唤醒词命中发的也是这个
 	trigger chan struct{}
+	// interruptCh 会话中的打断信号；Trigger 在会话进行时往这里发
+	interruptCh chan struct{}
 	// sessionActive 当前是否有一轮对话在跑，唤醒进来时据此决定是"开始"还是"打断"
 	sessionActive atomic.Bool
 )
@@ -82,10 +84,12 @@ func Start(opts Options) error {
 
 	ctx, cancelFn := context.WithCancel(context.Background())
 	trig := make(chan struct{}, 1)
+	intr := make(chan struct{}, 1)
 
 	mu.Lock()
 	cancel = cancelFn
 	trigger = trig
+	interruptCh = intr
 	running = true
 	mu.Unlock()
 
@@ -97,6 +101,7 @@ func Start(opts Options) error {
 		defer func() {
 			mu.Lock()
 			running = false
+			interruptCh = nil
 			mu.Unlock()
 			update(func(st *Status) {
 				st.Running = false
@@ -105,25 +110,61 @@ func Start(opts Options) error {
 				}
 			})
 		}()
-		runLoop(ctx, opts, trig)
+		runLoop(ctx, opts, trig, intr)
 	}()
 	return nil
 }
 
-// Trigger 立刻开始一轮对话。唤醒词命中、页面上点"开始对话"走的都是这里。
+// Trigger 开始一轮对话；如果已经在对话中，就等同于打断。
+// 唤醒词命中、页面上点"开始对话"、设备上的 stop 键走的都是这里。
 // 后台没在跑（没启用）时返回 false，调用方应该先 Start。
 func Trigger() bool {
 	mu.Lock()
 	ch := trigger
+	intr := interruptCh
 	isRunning := running
 	mu.Unlock()
 	if !isRunning || ch == nil {
 		return false
 	}
+	if sessionActive.Load() {
+		if intr != nil {
+			select {
+			case intr <- struct{}{}:
+			default:
+			}
+		}
+		return true
+	}
 	select {
 	case ch <- struct{}{}:
 	default:
 		// 已经有一个待处理的触发了，不重复排队
+	}
+	return true
+}
+
+// HandleStopKey 设备上的 stop 键：没在放音乐时当小智的唤醒/打断键用。
+//   - 正在对话：打断（等同唤醒词）
+//   - 没在对话且没放音乐：开始一轮（后台没跑就先拉起来）
+//   - 正在放音乐：返回 false，交给原来的 stop 逻辑
+func HandleStopKey() bool {
+	if !conf.Cfg.Xiaozhi.Enabled {
+		return false
+	}
+	if sessionActive.Load() {
+		Trigger()
+		return true
+	}
+	if !player.IsStop {
+		return false
+	}
+	if !Trigger() {
+		if err := Start(Options{Cfg: conf.Cfg.Xiaozhi, Version: conf.Version}); err != nil {
+			log.Println("小智启动失败", err)
+			return false
+		}
+		Trigger()
 	}
 	return true
 }
@@ -157,14 +198,11 @@ func Stop() {
 // 开了语音唤醒：常驻等唤醒，命中才开始连（和 Android 的待机监听一致），
 // 一轮说完回到等待，不自动重连。
 // 没开唤醒（或这台机器没有唤醒引擎）：拉起后直接连，出错按退避重试。
-func runLoop(ctx context.Context, opts Options, trig chan struct{}) {
+func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt chan struct{}) {
 	logf := func(s string) { log.Println("小智：", s) }
 	// 不管因为什么退出（停止、出错、正常收场），都把自己拉起来的四麦前端收掉，
 	// 否则它会一直挂在后台吃 30%+ 的单核。
 	defer stopFrontEndServer()
-
-	// 播报中再喊唤醒词 → 打断；待机时喊 → 开始新一轮
-	interrupt := make(chan struct{}, 1)
 
 	waitWake := false
 	if opts.Cfg.WakeEnabled {

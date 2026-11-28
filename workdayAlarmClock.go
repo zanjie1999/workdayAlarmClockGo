@@ -189,6 +189,11 @@ func shellInput() {
 				case strings.HasPrefix(cmd, "playlistdl "):
 					nemusic.PlaylistDownload(cmd[11:])
 				default:
+					// 设备上的 stop 键：小智启用时先当唤醒/打断键用
+					// （没在放音乐才接管，正在放音乐就还是普通 stop）
+					if cmd == "stop" && xiaozhi.HandleStopKey() {
+						break
+					}
 					// 播放器/闹钟命令统一走 command.Run
 					if command.Run(cmd) == "" {
 						fmt.Println("未知命令", cmd)

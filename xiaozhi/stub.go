@@ -25,6 +25,9 @@ func Stop() {}
 // Trigger 不可用。
 func Trigger() bool { return false }
 
+// HandleStopKey 非 Linux 形态不接管 stop 键。
+func HandleStopKey() bool { return false }
+
 // CheckActivation 直接返回不可用。
 func CheckActivation(context.Context, Options) (ActivationResult, error) {
 	return ActivationResult{}, ErrUnavailable
