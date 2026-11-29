@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   TOOLCHAIN_PREFIX: arm-rockchip830-linux-uclibcgnueabihf
@@ -144,9 +144,9 @@ jobs:
             CGO_CFLAGS="-I$ALSA_STAGE/usr/include -I$JPEG_PREFIX/include -I$OPUS_PREFIX/usr/include" \
             CGO_LDFLAGS="-L$ALSA_STAGE/usr/lib -L$JPEG_PREFIX/lib -L$OPUS_PREFIX/usr/lib" \
             go build -trimpath -tags alsa -ldflags="-w -s" \
-              -o build/workdayAlarmClock-linux-rv1106-uclibc-armv7 ./
+              -o build/workdayAlarmClock-linux-arm-youdao ./
 
-          BINARY=build/workdayAlarmClock-linux-rv1106-uclibc-armv7
+          BINARY=build/workdayAlarmClock-linux-arm-youdao
           file "$BINARY"
           ${TOOLCHAIN_PREFIX}-readelf -h "$BINARY" | grep -E 'Class:|Data:|Machine:|Flags:'
           NEEDED_LIBRARIES="$( ${TOOLCHAIN_PREFIX}-readelf -d "$BINARY" )"
@@ -165,9 +165,13 @@ jobs:
           fi
           sha256sum "$BINARY"
 
-      - name: Upload RV1106 uClibc binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: workdayAlarmClock-linux-rv1106-uclibc-armv7
-          path: build/workdayAlarmClock-linux-rv1106-uclibc-armv7
-          if-no-files-found: error
+      - name: Replace asset on the latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          gh release upload "$latest_tag" \
+            build/workdayAlarmClock-linux-arm-youdao \
+            --clobber \
+            --repo "$GITHUB_REPOSITORY"

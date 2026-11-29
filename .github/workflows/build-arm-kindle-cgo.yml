@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -139,13 +139,13 @@ jobs:
             CGO_CFLAGS="-I$JPEG_PREFIX/include" \
             CGO_LDFLAGS="-L$JPEG_PREFIX/lib" \
             go build -trimpath -ldflags="-w -s" \
-              -o build/workdayAlarmClock-linux-kindle-armv7 ./
+              -o build/workdayAlarmClock-linux-arm-kindle ./
 
-          file build/workdayAlarmClock-linux-kindle-armv7
-          arm-linux-gnueabi-readelf -h build/workdayAlarmClock-linux-kindle-armv7 | grep -E 'Class:|Data:|Machine:|Flags:'
-          NEEDED_LIBRARIES="$(arm-linux-gnueabi-readelf -d build/workdayAlarmClock-linux-kindle-armv7)"
+          file build/workdayAlarmClock-linux-arm-kindle
+          arm-linux-gnueabi-readelf -h build/workdayAlarmClock-linux-arm-kindle | grep -E 'Class:|Data:|Machine:|Flags:'
+          NEEDED_LIBRARIES="$(arm-linux-gnueabi-readelf -d build/workdayAlarmClock-linux-arm-kindle)"
           printf '%s\n' "$NEEDED_LIBRARIES" | grep NEEDED || true
-          if arm-linux-gnueabi-readelf --version-info build/workdayAlarmClock-linux-kindle-armv7 | grep -Eq 'GLIBC_2\.(2[1-9]|[3-9][0-9])'; then
+          if arm-linux-gnueabi-readelf --version-info build/workdayAlarmClock-linux-arm-kindle | grep -Eq 'GLIBC_2\.(2[1-9]|[3-9][0-9])'; then
             echo "Kindle binary requires glibc newer than 2.20" >&2
             exit 1
           fi
@@ -157,11 +157,15 @@ jobs:
             echo "Kindle binary unexpectedly has a dynamic libjpeg dependency" >&2
             exit 1
           fi
-          sha256sum build/workdayAlarmClock-linux-kindle-armv7
+          sha256sum build/workdayAlarmClock-linux-arm-kindle
 
-      - name: Upload Kindle ARM binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: workdayAlarmClock-linux-kindle-armv7
-          path: build/workdayAlarmClock-linux-kindle-armv7
-          if-no-files-found: error
+      - name: Replace asset on the latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          gh release upload "$latest_tag" \
+            build/workdayAlarmClock-linux-arm-kindle \
+            --clobber \
+            --repo "$GITHUB_REPOSITORY"

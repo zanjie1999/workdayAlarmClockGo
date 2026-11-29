@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -151,17 +151,17 @@ jobs:
             CGO_CFLAGS="-I$ALSA_STAGE/usr/include -I$JPEG_PREFIX/include -I$OPUS_PREFIX/usr/include" \
             CGO_LDFLAGS="-L$ALSA_STAGE/usr/lib -L$JPEG_PREFIX/lib -L$OPUS_PREFIX/usr/lib" \
             go build -trimpath -tags alsa -ldflags="-w -s" \
-              -o build/workdayAlarmClock-linux-mipsle .
+              -o build/workdayAlarmClock-linux-mipsle-rns .
 
-          file build/workdayAlarmClock-linux-mipsle
-          mipsel-linux-gnu-readelf -h build/workdayAlarmClock-linux-mipsle | grep -E 'Class:|Data:|Machine:'
-          NEEDED_LIBRARIES="$(mipsel-linux-gnu-readelf -d build/workdayAlarmClock-linux-mipsle)"
+          file build/workdayAlarmClock-linux-mipsle-rns
+          mipsel-linux-gnu-readelf -h build/workdayAlarmClock-linux-mipsle-rns | grep -E 'Class:|Data:|Machine:'
+          NEEDED_LIBRARIES="$(mipsel-linux-gnu-readelf -d build/workdayAlarmClock-linux-mipsle-rns)"
           printf '%s\n' "$NEEDED_LIBRARIES" | grep NEEDED
           if ! grep -q 'Shared library: \[libasound.so.2\]' <<< "$NEEDED_LIBRARIES"; then
             echo "MIPS binary is missing its expected libasound.so.2 dependency" >&2
             exit 1
           fi
-          if mipsel-linux-gnu-readelf --version-info build/workdayAlarmClock-linux-mipsle | grep -Eq 'GLIBC_2\.(2[4-9]|[3-9][0-9])'; then
+          if mipsel-linux-gnu-readelf --version-info build/workdayAlarmClock-linux-mipsle-rns | grep -Eq 'GLIBC_2\.(2[4-9]|[3-9][0-9])'; then
             echo "MIPS binary requires glibc newer than the target-compatible 2.23 sysroot" >&2
             exit 1
           fi
@@ -173,11 +173,15 @@ jobs:
             echo "MIPS binary unexpectedly has a dynamic libjpeg dependency" >&2
             exit 1
           fi
-          sha256sum build/workdayAlarmClock-linux-mipsle
+          sha256sum build/workdayAlarmClock-linux-mipsle-rns
 
-      - name: Upload MIPS binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: workdayAlarmClock-linux-mipsle
-          path: build/workdayAlarmClock-linux-mipsle
-          if-no-files-found: error
+      - name: Replace asset on the latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          gh release upload "$latest_tag" \
+            build/workdayAlarmClock-linux-mipsle-rns \
+            --clobber \
+            --repo "$GITHUB_REPOSITORY"

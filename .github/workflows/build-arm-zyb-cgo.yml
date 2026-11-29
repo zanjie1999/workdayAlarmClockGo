@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -157,17 +157,17 @@ jobs:
             CGO_CFLAGS="-I$ALSA_STAGE/usr/include -I$JPEG_PREFIX/include -I$OPUS_PREFIX/usr/include" \
             CGO_LDFLAGS="-L$ALSA_STAGE/usr/lib -L$JPEG_PREFIX/lib -L$OPUS_PREFIX/usr/lib" \
             go build -trimpath -tags alsa -ldflags="-w -s" \
-              -o build/workdayAlarmClock-linux-armv7 ./
+              -o build/workdayAlarmClock-linux-arm-zyb ./
 
-          file build/workdayAlarmClock-linux-armv7
-          arm-linux-gnueabihf-readelf -h build/workdayAlarmClock-linux-armv7 | grep -E 'Class:|Data:|Machine:|Flags:'
-          NEEDED_LIBRARIES="$(arm-linux-gnueabihf-readelf -d build/workdayAlarmClock-linux-armv7)"
+          file build/workdayAlarmClock-linux-arm-zyb
+          arm-linux-gnueabihf-readelf -h build/workdayAlarmClock-linux-arm-zyb | grep -E 'Class:|Data:|Machine:|Flags:'
+          NEEDED_LIBRARIES="$(arm-linux-gnueabihf-readelf -d build/workdayAlarmClock-linux-arm-zyb)"
           printf '%s\n' "$NEEDED_LIBRARIES" | grep NEEDED
           if ! grep -q 'Shared library: \[libasound.so.2\]' <<< "$NEEDED_LIBRARIES"; then
             echo "ARM binary is missing its expected libasound.so.2 dependency" >&2
             exit 1
           fi
-          if arm-linux-gnueabihf-readelf --version-info build/workdayAlarmClock-linux-armv7 | grep -Eq 'GLIBC_2\.(2[8-9]|[3-9][0-9])'; then
+          if arm-linux-gnueabihf-readelf --version-info build/workdayAlarmClock-linux-arm-zyb | grep -Eq 'GLIBC_2\.(2[8-9]|[3-9][0-9])'; then
             echo "ARM binary requires glibc newer than the target-compatible 2.27 sysroot" >&2
             exit 1
           fi
@@ -175,11 +175,15 @@ jobs:
             echo "ARM binary unexpectedly has a dynamic libjpeg dependency" >&2
             exit 1
           fi
-          sha256sum build/workdayAlarmClock-linux-armv7
+          sha256sum build/workdayAlarmClock-linux-arm-zyb
 
-      - name: Upload ARM binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: workdayAlarmClock-linux-armv7
-          path: build/workdayAlarmClock-linux-armv7
-          if-no-files-found: error
+      - name: Replace asset on the latest GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest_tag="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)"
+          gh release upload "$latest_tag" \
+            build/workdayAlarmClock-linux-arm-zyb \
+            --clobber \
+            --repo "$GITHUB_REPOSITORY"

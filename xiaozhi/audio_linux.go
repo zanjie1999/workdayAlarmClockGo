@@ -319,35 +319,26 @@ type captureSource struct {
 	done     chan struct{}
 }
 
-// openCapture 按 5 → 1 → 2 声道依次试。
-// 这台音箱的 DMIC 驱动只暴露 5 声道（4 麦 + 1 参考），普通声卡一般是 1 或 2。
+// openCapture 直接按单声道打开采集设备；多声道设备也可以提供单声道录音。
 func openCapture(device string, log func(string)) (*captureSource, error) {
 	if log == nil {
 		log = func(string) {}
 	}
-	var lastErr error
-	for _, ch := range []int{5, 1, 2} {
-		pcm, err := openALSA(device, true, 16000, ch)
-		if err != nil {
-			lastErr = err
-			continue
-		}
-		log(fmt.Sprintf("麦克风已打开：%s %d 声道 %d Hz", device, pcm.ch, pcm.rate))
-		return &captureSource{
-			device:  device,
-			backend: "alsa",
-			ch:      pcm.ch,
-			rate:    pcm.rate,
-			pcm:     pcm,
-			log:     log,
-			stop:    make(chan struct{}),
-			done:    make(chan struct{}),
-		}, nil
+	pcm, err := openALSA(device, true, 16000, 1)
+	if err != nil {
+		return nil, err
 	}
-	if lastErr == nil {
-		lastErr = errors.New("没有可用的采集参数")
-	}
-	return nil, lastErr
+	log(fmt.Sprintf("麦克风已打开：%s %d 声道 %d Hz", device, pcm.ch, pcm.rate))
+	return &captureSource{
+		device:  device,
+		backend: "alsa",
+		ch:      pcm.ch,
+		rate:    pcm.rate,
+		pcm:     pcm,
+		log:     log,
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
+	}, nil
 }
 
 // start 起读取线程：硬件数据 → 混单声道 → 按 FrameSamples 切帧回调。
