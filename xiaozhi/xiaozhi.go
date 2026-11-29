@@ -1,9 +1,9 @@
-//go:build linux && cgo && alsa && !app
+//go:build linux && !app
 
 // Package xiaozhi 把 core 里的协议逻辑接到真实设备上：
 // 管连接生命周期、OTA 配对、麦克风与喇叭、Opus 编解码。
 //
-// 只在 linux + cgo 且不是 Android App 形态时编译；其他平台由 stub.go 提供空实现。
+// Linux 非 App 形态使用真实实现；其他平台由 stub.go 提供空实现。
 package xiaozhi
 
 import (
@@ -160,6 +160,21 @@ func Trigger() bool {
 	return true
 }
 
+// Wake 开始一轮对话；会话中则打断。后台尚未运行时按当前配置启动。
+func Wake() bool {
+	if !conf.Cfg.Xiaozhi.Enabled {
+		return false
+	}
+	if Trigger() {
+		return true
+	}
+	if err := Start(Options{Cfg: conf.Cfg.Xiaozhi, Version: conf.Version}); err != nil {
+		log.Println("小智启动失败", err)
+		return false
+	}
+	return Trigger()
+}
+
 // HandleStopKey 设备上的 stop 键：没在放音乐时当小智的唤醒/打断键用。
 //   - 正在对话：打断（等同唤醒词）
 //   - 没在对话且没放音乐：开始一轮（后台没跑就先拉起来）
@@ -169,20 +184,12 @@ func HandleStopKey() bool {
 		return false
 	}
 	if sessionActive.Load() {
-		Trigger()
-		return true
+		return Wake()
 	}
 	if !player.IsStop {
 		return false
 	}
-	if !Trigger() {
-		if err := Start(Options{Cfg: conf.Cfg.Xiaozhi, Version: conf.Version}); err != nil {
-			log.Println("小智启动失败", err)
-			return false
-		}
-		Trigger()
-	}
-	return true
+	return Wake()
 }
 
 // Stop 停止后台会话，可重复调用。
@@ -625,7 +632,7 @@ func newAudioIO(deviceOut, deviceIn string, logf func(string)) (*audioIO, error)
 	return &audioIO{
 		sink:     newPlaybackSink(deviceOut, logf),
 		deviceIn: deviceIn,
-		backend:  "alsa",
+		backend:  defaultAudioBackend(),
 	}, nil
 }
 
@@ -647,7 +654,7 @@ func (a *audioIO) StartCapture(onFrame func([]int16)) error {
 	// 有厂商四麦前端就用它：波束、降噪、AEC 都在那边做完了，音质比裸麦好一截
 	if rnsAvailable() {
 		if err := startRNSCapture(onFrame, logf); err != nil {
-			logf("接四麦前端失败，退回 ALSA：" + err.Error())
+			logf("接四麦前端失败，退回系统录音：" + err.Error())
 		} else {
 			a.rns = true
 			a.backend = "rns(4mic)"

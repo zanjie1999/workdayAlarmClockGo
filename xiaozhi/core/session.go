@@ -34,7 +34,7 @@ type Transport interface {
 	Close() error
 }
 
-// AudioIO 采集与播放。实现放在带 cgo 的 xiaozhi 包里，这里只依赖接口。
+// AudioIO 采集与播放。平台实现放在 xiaozhi 包里，这里只依赖接口。
 type AudioIO interface {
 	// StartCapture 开始采集，每凑满 FrameSamples 个采样回调一次。
 	// 回调是阻塞的：实现方要自己保证背压，不要无限堆队列。

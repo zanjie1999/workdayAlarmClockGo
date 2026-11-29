@@ -1,10 +1,11 @@
 module workdayAlarmClock
 
-go 1.21
+go 1.27.4
 
 require (
 	github.com/gin-gonic/gin v1.9.1
 	github.com/hajimehoshi/go-mp3 v0.3.4
+	github.com/thesyncim/gopus v0.2.11
 	github.com/zanjie1999/httpme v1.2.0
 	golang.org/x/net v0.10.0
 	golang.org/x/sys v0.8.0
@@ -26,7 +27,6 @@ require (
 	github.com/modern-go/concurrent v0.0.0-20180306012644-bacd9c7ef1dd // indirect
 	github.com/modern-go/reflect2 v1.0.2 // indirect
 	github.com/pelletier/go-toml/v2 v2.0.8 // indirect
-	github.com/pixiv/go-libjpeg v0.0.0-20190822045933-3da21a74767d // indirect
 	github.com/twitchyliquid64/golang-asm v0.15.1 // indirect
 	github.com/ugorji/go/codec v1.2.11 // indirect
 	golang.org/x/arch v0.3.0 // indirect

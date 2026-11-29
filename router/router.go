@@ -743,11 +743,11 @@ func Init(urlPrefix string) *gin.Engine {
 	})
 
 	// 小智：手动触发。会话中=打断，待机=开始一轮；后台没跑时返回 false。
-	root.GET("/xiaozhistart", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"ok": xiaozhi.Trigger()})
+	root.GET("/ai", func(c *gin.Context) {
+		c.JSON(http.StatusOK, gin.H{"ok": xiaozhi.Wake()})
 	})
 
-	root.GET("/xiaozhistop", func(c *gin.Context) {
+	root.GET("/aistop", func(c *gin.Context) {
 		xiaozhi.Stop()
 		c.JSON(http.StatusOK, gin.H{"ok": true})
 	})

@@ -1,4 +1,4 @@
-//go:build linux && cgo && alsa && !app
+//go:build linux && !app
 
 package xiaozhi
 

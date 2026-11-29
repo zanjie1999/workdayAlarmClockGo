@@ -359,6 +359,7 @@ func main() {
 		log.Println("使用音乐播放器：", player.ShellPlayer)
 	}
 	conf.Init()
+	command.SetAIHandlers(xiaozhi.Wake, xiaozhi.Stop)
 	// 自动更新初始化
 	// 版本号给 command 里的状态查询用
 	conf.Version = VERSION

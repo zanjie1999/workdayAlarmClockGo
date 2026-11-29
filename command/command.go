@@ -19,6 +19,17 @@ import (
 	"workdayAlarmClock/player"
 )
 
+var (
+	aiWake func() bool
+	aiStop func()
+)
+
+// SetAIHandlers 注册小智动作，避免 command 与 xiaozhi 形成循环依赖。
+func SetAIHandlers(wake func() bool, stop func()) {
+	aiWake = wake
+	aiStop = stop
+}
+
 // 语音下发的命令白名单，和 Android 端 XiaozhiPlayerCommands 完全一致。
 //
 // 必须白名单：模型的输出等于外部输入，放任它随便拼字符串就等于把整台设备的
@@ -45,7 +56,7 @@ func Parse(raw string) (string, bool) {
 	keyword := strings.ToLower(parts[0])
 
 	switch keyword {
-	case "1key", "pause", "resume", "volp", "volm", "next", "prev", "alarmlist", "nowplay":
+	case "1key", "pause", "resume", "volp", "volm", "next", "prev", "alarmlist", "nowplay", "ai", "aistop":
 		if len(parts) != 1 {
 			return "", false
 		}
@@ -107,7 +118,7 @@ func Parse(raw string) (string, bool) {
 // 只有"开始/切换播放"这一类算；暂停、音量、闹钟都是可能连着操作的。
 func EndsConversation(cmd string) bool {
 	switch strings.ToLower(strings.TrimSpace(strings.SplitN(cmd, " ", 2)[0])) {
-	case "1key", "playmusic", "playlist", "play", "resume", "next", "prev":
+	case "1key", "playmusic", "playlist", "play", "resume", "next", "prev", "ai", "aistop":
 		return true
 	}
 	return false
@@ -177,8 +188,21 @@ func isHTTPURL(url string) bool {
 func Run(cmd string) string {
 	switch cmd {
 	case "stop":
+		if player.IsStop && aiWake != nil && aiWake() {
+			return "已唤醒小智"
+		}
 		player.Stop()
 		return "已停止播放"
+	case "ai":
+		if aiWake != nil && aiWake() {
+			return "已唤醒小智"
+		}
+		return "小智未启用或启动失败"
+	case "aistop":
+		if aiStop != nil {
+			aiStop()
+		}
+		return "已停止小智"
 	case "pause":
 		player.Pause()
 		return "已暂停"

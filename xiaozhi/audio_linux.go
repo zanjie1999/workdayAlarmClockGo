@@ -200,6 +200,8 @@ type playbackSink struct {
 	done     chan struct{}
 }
 
+func defaultAudioBackend() string { return "alsa" }
+
 func newPlaybackSink(device string, log func(string)) *playbackSink {
 	if log == nil {
 		log = func(string) {}

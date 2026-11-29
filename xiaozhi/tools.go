@@ -1,4 +1,4 @@
-//go:build linux && cgo && alsa && !app
+//go:build linux && !app
 
 package xiaozhi
 
@@ -28,6 +28,8 @@ const toolPlayerDesc = `控制本机的音乐播放器和闹钟，优先使用�
 下一首：next
 上一首：prev
 停止播放：stop
+唤醒或打断小智：ai
+停止小智：aistop
 定时停止播放：stop {分钟}
 音量加：volp
 音量减：volm
@@ -58,7 +60,7 @@ func (deviceTools) Tools() []core.Tool {
 				"properties": map[string]any{
 					"command": map[string]any{
 						"type":        "string",
-						"description": "完整命令原文，例如 1key、playmusic 1234、stop 30、vol 40、alarmlist、alarmadd 0730 1,6",
+						"description": "完整命令原文，例如 1key、playmusic 1234、ai、aistop、stop 30、vol 40、alarmlist、alarmadd 0730 1,6",
 					},
 				},
 				"required": []string{"command"},

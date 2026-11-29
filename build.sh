@@ -4,6 +4,7 @@ cd `dirname $0`
 mkdir -p build
 rm -rf build/*
 export CGO_ENABLED=0
+export GOEXPERIMENT=simd
 if [ "${1:-}" != "1" ]; then
     export GOARCH=arm
     export GOOS=linux

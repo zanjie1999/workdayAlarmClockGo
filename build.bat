@@ -5,6 +5,7 @@ set AndroidProject=D:\AndroidProject\workdayAlarmClockAndroid
 rd /s /q build
 mkdir build
 SET CGO_ENABLED=0
+SET GOEXPERIMENT=simd
 
 SET GOOS=android
 SET GOARCH=arm64

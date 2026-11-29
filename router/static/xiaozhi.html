@@ -244,7 +244,7 @@ function load() {
         $('token').placeholder = d.hasToken ? '已设置，留空表示不修改' : '未设置';
         showStatus(d.status);
         if (!available) {
-            msg('当前版本不支持小智（需要 Linux + cgo，且不是 App 形态）');
+            msg('当前版本不支持小智（需要 Linux 非 App 形态）');
         }
     });
 }
@@ -317,14 +317,14 @@ function checkActivation() {
 
 function startSession() {
     if (!available) { msg('当前版本不支持小智'); return; }
-    api('/xiaozhistart', function (d) {
+    api('/ai', function (d) {
         msg(d && d.ok ? '已启动' : '启动失败');
         refreshStatus();
     });
 }
 
 function stopSession() {
-    api('/xiaozhistop', function () {
+    api('/aistop', function () {
         msg('已结束');
         refreshStatus();
     });

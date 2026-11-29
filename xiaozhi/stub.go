@@ -1,10 +1,10 @@
-//go:build !linux || !cgo || !alsa || app
+//go:build !linux || app
 
 package xiaozhi
 
 import "context"
 
-// 这个文件覆盖所有用不了小智的形态：Windows / macOS / Android App / 没有 cgo 的构建。
+// 这个文件覆盖非 Linux 和 Android App 形态。
 // 界面照常能显示设置项，但点开始会直接给出"不可用"，不会静默失败。
 
 // Available 当前编译形态下功能是否可用。
@@ -24,6 +24,7 @@ func Stop() {}
 
 // Trigger 不可用。
 func Trigger() bool { return false }
+func Wake() bool    { return false }
 
 // HandleStopKey 非 Linux 形态不接管 stop 键。
 func HandleStopKey() bool { return false }
