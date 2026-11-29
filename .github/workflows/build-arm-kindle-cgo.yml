@@ -128,6 +128,7 @@ jobs:
 
           sed -i 's|^[[:space:]]*"image/jpeg"[[:space:]]*$|\t"github.com/pixiv/go-libjpeg/jpeg"|' display/fb_linux.go
           sed -i 's|jpeg.Decode(bytes.NewReader(frame.buf.Bytes()))|jpeg.Decode(bytes.NewReader(frame.buf.Bytes()), \&jpeg.DecoderOptions{})|' display/fb_linux.go
+          go get github.com/pixiv/go-libjpeg/jpeg@v0.0.0-20190822045933-3da21a74767d
 
           env \
             GOOS=linux \
