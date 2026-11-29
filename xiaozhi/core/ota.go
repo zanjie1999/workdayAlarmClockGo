@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ func (c *OtaClient) httpClient() *http.Client {
 		Timeout: 20 * time.Second,
 		Transport: &http.Transport{
 			Proxy:                 nil,
+			TLSClientConfig:       &tls.Config{InsecureSkipVerify: true}, // 老系统根证书过期，按应用设置跳过服务端证书校验
 			MaxIdleConns:          4,
 			IdleConnTimeout:       30 * time.Second,
 			TLSHandshakeTimeout:   10 * time.Second,

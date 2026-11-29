@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"net"
 	"net/http"
@@ -78,6 +79,9 @@ func DialWS(ctx context.Context, rawURL string, header http.Header) (*WSTranspor
 		return nil, err
 	}
 	cfg.Header = header
+	if location.Scheme == "wss" {
+		cfg.TlsConfig = &tls.Config{InsecureSkipVerify: true} // 老系统根证书过期，兼容 WSS
+	}
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	if deadline, ok := ctx.Deadline(); ok {
