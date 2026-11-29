@@ -706,6 +706,7 @@ func UnixPlayUrl(url string) {
 		cmd = exec.Command(ShellPlayer, url)
 	} else if !isNetworkURL(url) {
 		// 本地文件直接交给播放器，不用走 downloadFile 去 HTTP 拉
+		SetDurationMs(probeMP3File(url))
 		log.Println("shell: ", ShellPlayer, url)
 		cmd = exec.Command(ShellPlayer, url)
 	} else {
@@ -714,6 +715,7 @@ func UnixPlayUrl(url string) {
 			log.Println("download error:" + err.Error())
 			return
 		}
+		SetDurationMs(probeMP3File(pwd + "/play.mp3"))
 
 		log.Println("shell: ", ShellPlayer, pwd+"/play.mp3")
 		cmd = exec.Command(ShellPlayer, pwd+"/play.mp3")

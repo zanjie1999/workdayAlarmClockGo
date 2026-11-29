@@ -144,3 +144,18 @@ func probeStream(r *bufio.Reader, size int64) int64 {
 	}
 	return probeMP3Duration(head, size)
 }
+
+// probeMP3File 从已下载的 MP3 文件头和文件大小估算总时长。
+func probeMP3File(path string) int64 {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return 0
+	}
+	return probeStream(bufio.NewReaderSize(f, 64*1024), st.Size())
+}

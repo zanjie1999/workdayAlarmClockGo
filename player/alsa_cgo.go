@@ -272,6 +272,7 @@ static int wa_alsa_mixer_change(long delta) {
 import "C"
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"log"
@@ -340,7 +341,11 @@ func alsaPlayURL(url string) error {
 		clearPCMStream(stream)
 	}()
 
-	decoder, err := mp3.NewDecoder(stream)
+	// 先用流头和 HTTP Content-Length 探测总时长，再把同一个 reader 交给解码器。
+	// Peek 不消费数据；若服务端没有 Xing/Info 头，则用 Content-Length 和码率估算。
+	br := bufio.NewReaderSize(stream, 64*1024)
+	SetDurationMs(probeStream(br, streamSize(stream)))
+	decoder, err := mp3.NewDecoder(br)
 	if err != nil {
 		return fmt.Errorf("decode mp3: %w", err)
 	}
