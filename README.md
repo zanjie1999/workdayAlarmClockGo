@@ -152,6 +152,10 @@ ffmpeg -f lavfi -i "ddagrab=output_idx=0:framerate=30:draw_mouse=1" -vf "hwdownl
 
 </details>
 
+### 小智AI
+仅Linux端，通用版本暂不具备语音唤醒功能，而RNS音响的版本支持4麦克风降噪和语音唤醒，你也可以自行交叉编译开启cgo的完整版本  
+可以发送http请求到 `/ai` 来唤醒小智，也可以使用 `/aistop` 来停止小智，或者使用 `ai` 和 `aistop` 命令，在停止时 `stop` 将会触发 `ai`，这样可以复用停止按钮    
+
 
 ## 如何使用
 #### 如果你想在没有nohup的系统下在后台运行，你需要这样启动，不然会被系统杀掉
