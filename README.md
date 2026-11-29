@@ -742,6 +742,76 @@ chmod +x /userdisk/skip_re/skip_login.sh
 ```
 
 
+## Home Assistant 接入
+把下面这段贴进 `configuration.yaml`，把 `192.168.1.23` 换成设备的实际地址，然后重启 HA。
+
+```yaml
+rest:
+  - resource: http://192.168.1.23:8080/status
+    scan_interval: 15
+    sensor:
+      - name: wac_status
+        value_template: "{% if value_json.isAlarm %}闹钟{% elif value_json.isStop %}停止{% elif value_json.isPaused %}暂停{% else %}播放{% endif %}"
+        json_attributes:
+          - isStop
+          - isPaused
+          - isAlarm
+          - isWorkDay
+          - nowPlaying
+          - batLevel
+          - volume
+          - version
+
+template:
+  - sensor:
+      - name: wac_battery
+        unit_of_measurement: "%"
+        device_class: battery
+        state_class: measurement
+        state: "{{ state_attr('sensor.wac_status','batLevel') | int(0) }}"
+      - name: wac_volume
+        unit_of_measurement: "%"
+        icon: mdi:volume-high
+        state: "{{ state_attr('sensor.wac_status','volume') | int(0) }}"
+      - name: wac_now_playing
+        state: "{{ state_attr('sensor.wac_status','nowPlaying') or '未播放' }}"
+  - binary_sensor:
+      - name: wac_alarm_ringing
+        state: "{{ state_attr('sensor.wac_status','isAlarm') | bool(false) }}"
+      - name: wac_playing
+        state: "{{ not (state_attr('sensor.wac_status','isStop') | bool(true)) and not (state_attr('sensor.wac_status','isPaused') | bool(false)) }}"
+      - name: wac_workday
+        icon: mdi:briefcase
+        state: "{{ state_attr('sensor.wac_status','isWorkDay') | bool(false) }}"
+
+rest_command:
+  wac_play:       { url: "http://192.168.1.23:8080/1key" }
+  wac_stop:       { url: "http://192.168.1.23:8080/stop" }
+  wac_pause:      { url: "http://192.168.1.23:8080/pause" }
+  wac_resume:     { url: "http://192.168.1.23:8080/resume" }
+  wac_next:       { url: "http://192.168.1.23:8080/next" }
+  wac_prev:       { url: "http://192.168.1.23:8080/prev" }
+  wac_volume:     { url: "http://192.168.1.23:8080/vol?vol={{ vol }}" }
+  wac_test_alarm: { url: "http://192.168.1.23:8080/testAlarm" }
+```
+
+`wac_volume` 用法是在自动化或脚本里调 `rest_command.wac_volume`，`data` 传 `vol: 40`。  
+
+### /status 字段
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `isStop` / `isPaused` / `isAlarm` | bool | 已停止 / 已暂停 / 闹钟正在响 |
+| `isWorkDay` | bool | 今天需要工作吗 |
+| `nowPlaying` / `nowId` | string | 正在播放的歌曲名 / 歌曲id |
+| `volume` | int | 当前音量 0-100 |
+| `batLevel` | string | 电量百分比字符串，没有电池的设备是空 |
+| `skipAlarm` | int | 将会跳过几次闹钟 |
+| `nowUrl` / `prevUrl` | string | 当前 / 上一首的播放地址 |
+| `startUnix` / `stopUnix` | int | 开始播放的时间戳 / 定时停止的时间戳 |
+| `version` / `isApp` | string / bool | 版本号 / 是否跑在 Android 壳里 |
+
+
 ### 协议 咩License
 使用此项目视为您已阅读并同意遵守 [此LICENSE](https://github.com/zanjie1999/LICENSE)   
 Using this project is deemed to indicate that you have read and agreed to abide by [this LICENSE](https://github.com/zanjie1999/LICENSE)   

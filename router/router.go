@@ -959,9 +959,12 @@ func Init(urlPrefix string) *gin.Engine {
 			"batLevel":   string(batLevel),
 			"nowId":      player.NowId,
 			"nowPlaying": player.NowPlaying,
+			"volume":     player.NowVol,
 			"startUnix":  player.StartUnix,
 			"stopUnix":   player.StopUnix,
 			"skipAlarm":  player.SkipAlarm,
+			// 今天是不是工作日，法定节假日和调休已经算进去，闹钟按它决定响不响
+			"isWorkDay": conf.IsWorkDay,
 			// 当前是否运行在 Android App 里，index 页面据此显示不同按钮
 			"isApp": conf.IsApp,
 			// 当前版本号

@@ -324,10 +324,8 @@ func Status() string {
 	playing := !player.IsStop && !player.IsPaused
 
 	status := map[string]any{
-		"battery":  battery,
-		"charging": charging,
-		// 音量在 ALSA 那边没有统一读法，读不到就给 -1（和 Android 的约定一致）
-		"volume":        -1,
+		"battery":       battery,
+		"charging":      charging,
 		"screen":        screen,
 		"brightness":    brightness,
 		"ip":            ip,
@@ -336,6 +334,7 @@ func Status() string {
 		"time":          time.Now().Format("2006-01-02 15:04") + " " + weekdayCN(time.Now()),
 		"playing":       playing,
 		"version":       conf.Version,
+		"volume":        player.NowVol,
 	}
 	return jsonLine(status)
 }

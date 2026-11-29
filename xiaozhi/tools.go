@@ -45,7 +45,7 @@ const toolPlayerDesc = `控制本机的音乐播放器和闹钟，优先使用�
 // toolStatusDesc 设备状态工具的说明。
 const toolStatusDesc = `查询本机的实时状态，用户问电量、有没有在充电、音量多大、IP地址是多少、屏幕亮没亮、还剩多少存储和内存、现在几点几分几号星期几时都用它。
 不需要参数，返回一行json，例如 {"battery":87,"charging":true,"volume":40,"screen":"on","brightness":3,"ip":"192.168.1.23","storageFreeMB":1024,"memFreeMB":210,"time":"2026-11-17 03:04 周二","playing":false,"version":"1.4.2"}
-电量或音量读不到时对应字段是 -1`
+电量读不到时对应字段是 -1`
 
 // deviceTools 暴露给 AI 的工具。Linux 上没有摄像头，所以只有播放器和状态两个。
 type deviceTools struct{}
