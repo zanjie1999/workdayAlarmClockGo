@@ -197,7 +197,7 @@ func Stop() {
 	if cancelFn != nil {
 		cancelFn()
 	}
-	// 四麦前端是我们拉起来的就一起关掉，别让它在后台吃 60% 的 CPU
+	// 结束四麦前端，避免小智停止后音频服务继续占用资源。
 	stopFrontEndServer()
 	if wasRunning {
 		update(func(st *Status) {
@@ -211,7 +211,8 @@ func Stop() {
 
 // runLoop 后台主循环。
 //
-// 开了语音唤醒：常驻等唤醒，命中才开始连（和 Android 的待机监听一致），
+// 开了语音唤醒：常驻等唤醒，命中才开始连（和 Android 的待机监听一致）；
+// 若启用播放时关闭唤醒，则音乐播放期间暂停四麦服务。
 // 一轮说完回到等待，不自动重连。
 // 没开唤醒（或这台机器没有唤醒引擎）：拉起后直接连，出错按退避重试。
 func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt chan struct{}) {
@@ -223,7 +224,7 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt ch
 	waitWake := false
 	if opts.Cfg.WakeEnabled {
 		if rnsWakeAvailable() {
-			wake := startWakeWatcher(logf, func() {
+			wake := startWakeWatcher(ctx, logf, func() {
 				// 先给个「咚叮」，和 Android 一样
 				go playWakeChime(logf)
 				if sessionActive.Load() {
@@ -231,10 +232,14 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt ch
 					return
 				}
 				signalTrigger(ctx, trig)
-			})
+			}, opts.Cfg.DisableWakeDuringPlayback)
 			defer wake.Stop()
 			waitWake = true
-			logf("语音唤醒已就绪，等待「小度小度」")
+			if opts.Cfg.DisableWakeDuringPlayback && !player.IsStop && !player.IsPaused {
+				logf("音乐播放中，语音唤醒暂时关闭")
+			} else {
+				logf("语音唤醒监听已启动，等待「小度小度」")
+			}
 		} else {
 			logf("这台设备没有唤醒引擎，改为直接连接")
 		}

@@ -135,16 +135,19 @@ const (
 //   - 说话时把静默计时往后推（RMS≥700，最快每 800ms 一次）
 //   - 播报期间判「有人在说话」：240ms 窗口里至少 180ms 超过 300
 const (
-	voiceRMSThreshold   = 700.0
-	levelResetInterval  = 800 * time.Millisecond
-	interruptMinRMS     = 300.0
-	interruptWindowSize = 4 // 4 × 60ms = 240ms
-	interruptHitCount   = 3 // 180ms
-	interruptGuard      = 300 * time.Millisecond
-	interruptFlushGuard = 400 * time.Millisecond
-	interruptCooldown   = 1500 * time.Millisecond
-	prerollFrames       = 8 // 480ms，打断后补发最近 3 帧
-	prerollSendFrames   = 3
+	voiceRMSThreshold    = 700.0
+	levelResetInterval   = 800 * time.Millisecond
+	interruptMinRMS      = 300.0
+	interruptWindowSize  = 4 // 4 × 60ms = 240ms
+	interruptHitCount    = 3 // 180ms
+	interruptGuard       = 300 * time.Millisecond
+	interruptFlushGuard  = 400 * time.Millisecond
+	interruptCooldown    = 1500 * time.Millisecond
+	interruptQuietFrames = 8 // 一次打断后至少安静 480ms 才重新允许触发
+	voiceWindowSize      = 4 // 4 × 60ms = 240ms
+	voiceHitCount        = 3 // 至少 180ms 达到语音阈值才续静默计时
+	prerollFrames        = 8 // 保存最近 480ms，用于按语音起点截取
+	prerollDefaultFrames = 3 // 手动唤醒没有检测起点时沿用最近 180ms
 )
 
 // Run 跑一次完整会话，阻塞到会话结束。
@@ -301,10 +304,15 @@ type session struct {
 	lastLevelReset  atomic.Int64
 
 	// 以下只在采集线程里读写
-	detectorSince int64
-	rmsWindow     [interruptWindowSize]float64
-	rmsIdx        int
-	rmsCount      int
+	detectorSince       int64
+	rmsWindow           [interruptWindowSize]float64
+	rmsIdx              int
+	rmsCount            int
+	interruptLatched    bool
+	interruptQuietCount int
+	voiceWindow         [voiceWindowSize]bool
+	voiceIdx            int
+	voiceCount          int
 
 	// 最近几帧原始 PCM，打断后补发进上行
 	prerollMu sync.Mutex
@@ -323,12 +331,15 @@ func (s *session) helloFeatures() map[string]bool {
 }
 
 // dispatch 把事件塞进控制器。满了说明控制器卡住，此时丢事件比死锁好。
-func (s *session) dispatch(sig Signal) {
+func (s *session) dispatch(sig Signal) bool {
 	select {
 	case s.sigCh <- sig:
+		return true
 	case <-s.ctx.Done():
+		return false
 	default:
 		s.logf("事件队列已满，丢弃 %s", sig.signalName())
+		return false
 	}
 }
 
@@ -441,6 +452,7 @@ func (s *session) handle(sig Signal) (bool, error) {
 	// 采集到人声：listen 期间把静默计时往后推，不说满 8 秒就被掐掉
 	if _, ok := sig.(SigVoiceLevel); ok {
 		if s.machine.State() == StateListening {
+			s.logf("检测到持续语音，静默计时重置为 %d 秒", s.machine.SilenceTimeoutMs/1000)
 			s.startSilenceTimer(s.machine.SilenceTimeoutMs)
 		}
 		return false, nil
@@ -486,8 +498,8 @@ func (s *session) handle(sig Signal) (bool, error) {
 	s.setState(tr.To)
 
 	// 打断后把突增前那几帧补进上行，别把开头几个字丢了
-	if _, ok := sig.(SigInterrupt); ok && tr.To == StateListening {
-		s.flushPreroll()
+	if intr, ok := sig.(SigInterrupt); ok && tr.To == StateListening {
+		s.flushPreroll(intr.Preroll)
 	}
 
 	// 播报文本结束 → 开始盯播放队列，队列空了才叫"这一轮说完了"
@@ -546,8 +558,11 @@ func (s *session) startCapture() {
 		if len(pcm) != FrameSamples {
 			return
 		}
-		s.observeLevel(pcm)
 		s.pushPreroll(pcm)
+		if s.observeLevel(pcm) {
+			// 当前帧已放入预录缓存，由打断事件按检测到的语音起点补发。
+			return
+		}
 		if !s.sendAudio.Load() {
 			return
 		}
@@ -595,7 +610,7 @@ func (s *session) keepRecording() bool {
 
 // observeLevel 在采集线程上跑：说话续静默计时 + 播报中按音量突增判打断。
 // 只做几次比较和环形写，任何耗时操作都会让采集缓冲溢出。
-func (s *session) observeLevel(pcm []int16) {
+func (s *session) observeLevel(pcm []int16) bool {
 	var sum float64
 	for _, v := range pcm {
 		f := float64(v)
@@ -604,24 +619,63 @@ func (s *session) observeLevel(pcm []int16) {
 	rms := math.Sqrt(sum / float64(len(pcm)))
 	now := time.Now()
 
-	// 说话就把静默计时往后推，不然长句会被掐断
-	if rms >= voiceRMSThreshold {
-		if now.UnixNano()-s.lastLevelReset.Load() >= int64(levelResetInterval) {
-			s.lastLevelReset.Store(now.UnixNano())
-			s.dispatch(SigVoiceLevel{})
+	// 一次打断对应用户的一句话。助手快速恢复播报时，等这句话结束并
+	// 检测到一段安静后再重新启用，避免同一句话连续触发多次。
+	if s.interruptLatched {
+		if rms <= interruptMinRMS {
+			s.interruptQuietCount++
+			if s.interruptQuietCount >= interruptQuietFrames {
+				s.interruptLatched = false
+				s.interruptQuietCount = 0
+				s.rmsIdx = 0
+				s.rmsCount = 0
+			}
+		} else {
+			s.interruptQuietCount = 0
+		}
+	}
+
+	// Go 侧是 60ms 一帧的 Linux 采集。用 240ms 窗口确认持续语音，
+	// 避免单帧噪声或回声不断把静默计时续上。
+	if State(s.stateAtomic.Load()) != StateListening {
+		s.voiceWindow = [voiceWindowSize]bool{}
+		s.voiceIdx = 0
+		s.voiceCount = 0
+	} else {
+		s.voiceWindow[s.voiceIdx] = rms >= voiceRMSThreshold
+		s.voiceIdx = (s.voiceIdx + 1) % voiceWindowSize
+		if s.voiceCount < voiceWindowSize {
+			s.voiceCount++
+		}
+		if s.voiceCount == voiceWindowSize {
+			hits := 0
+			for _, hit := range s.voiceWindow {
+				if hit {
+					hits++
+				}
+			}
+			if hits >= voiceHitCount && now.UnixNano()-s.lastLevelReset.Load() >= int64(levelResetInterval) {
+				s.lastLevelReset.Store(now.UnixNano())
+				s.dispatch(SigVoiceLevel{})
+			}
 		}
 	}
 
 	// 只有播报中才判打断，且要开关打开
 	if !s.opt.TalkInterrupt {
-		return
+		return false
 	}
+	// 与 Android 一致：只有播报状态才判打断；上面的静默重启计数只负责
+	// 结束上一次触发的锁存，不会在思考或聆听时产生打断。
 	if State(s.stateAtomic.Load()) != StateSpeaking {
-		return
+		return false
+	}
+	if s.interruptLatched {
+		return false
 	}
 	since := s.speakingSince.Load()
 	if since == 0 {
-		return
+		return false
 	}
 	if since != s.detectorSince {
 		s.detectorSince = since
@@ -630,15 +684,15 @@ func (s *session) observeLevel(pcm []int16) {
 	}
 	// 起播淡入、flush 后 AEC 重新收敛的窗口里不判
 	if now.UnixNano()-since < int64(interruptGuard) {
-		return
+		return false
 	}
 	if last := s.lastFlushAt.Load(); last != 0 && now.UnixNano()-last < int64(interruptFlushGuard) {
 		s.rmsIdx = 0
 		s.rmsCount = 0
-		return
+		return false
 	}
 	if last := s.lastInterruptAt.Load(); last != 0 && now.UnixNano()-last < int64(interruptCooldown) {
-		return
+		return false
 	}
 
 	s.rmsWindow[s.rmsIdx] = rms
@@ -647,20 +701,33 @@ func (s *session) observeLevel(pcm []int16) {
 		s.rmsCount++
 	}
 	if s.rmsCount < interruptWindowSize {
-		return
+		return false
 	}
 	hits := 0
-	for _, v := range s.rmsWindow {
+	firstHit := -1
+	for i := 0; i < interruptWindowSize; i++ {
+		v := s.rmsWindow[(s.rmsIdx+i)%interruptWindowSize]
 		if v > interruptMinRMS {
 			hits++
+			if firstHit < 0 {
+				firstHit = i
+			}
 		}
 	}
-	if hits < interruptHitCount {
-		return
+	if hits < interruptHitCount || firstHit < 0 {
+		return false
+	}
+	framesBack := interruptWindowSize - firstHit
+	preroll := s.snapshotPreroll(framesBack)
+	s.interruptLatched = true
+	s.interruptQuietCount = 0
+	s.logf("音量突增（%d/%d 帧超阈），打断播报", hits, interruptWindowSize)
+	if !s.dispatch(SigInterrupt{Preroll: preroll}) {
+		s.interruptLatched = false
+		return false
 	}
 	s.lastInterruptAt.Store(now.UnixNano())
-	s.logf("音量突增（%d/%d 帧超阈），打断播报", hits, interruptWindowSize)
-	s.dispatch(SigInterrupt{})
+	return true
 }
 
 // pushPreroll 记住最近几帧原始音频，打断后补发用。
@@ -675,20 +742,35 @@ func (s *session) pushPreroll(pcm []int16) {
 	s.prerollMu.Unlock()
 }
 
-// flushPreroll 把突增前那几帧编好发出去。控制器线程调用，和采集线程共用编码器，要加锁。
-func (s *session) flushPreroll() {
+// snapshotPreroll 立刻截取检测起点到当前帧，避免控制器稍后处理时环形缓存已滚动。
+func (s *session) snapshotPreroll(framesBack int) [][]int16 {
+	s.prerollMu.Lock()
+	defer s.prerollMu.Unlock()
+	if framesBack > len(s.preroll) {
+		framesBack = len(s.preroll)
+	}
+	return append([][]int16(nil), s.preroll[len(s.preroll)-framesBack:]...)
+}
+
+// flushPreroll 按检测到的语音起点补发预录音频。控制器线程调用，与采集线程共用编码器。
+func (s *session) flushPreroll(frames [][]int16) {
 	if s.encoder == nil {
 		return
 	}
-	s.prerollMu.Lock()
-	n := len(s.preroll)
-	if n > prerollSendFrames {
-		n = prerollSendFrames
+	if len(frames) == 0 {
+		s.prerollMu.Lock()
+		n := len(s.preroll)
+		if n > prerollDefaultFrames {
+			n = prerollDefaultFrames
+		}
+		frames = append([][]int16(nil), s.preroll[len(s.preroll)-n:]...)
+		s.preroll = s.preroll[:0]
+		s.prerollMu.Unlock()
+	} else {
+		s.prerollMu.Lock()
+		s.preroll = s.preroll[:0]
+		s.prerollMu.Unlock()
 	}
-	frames := make([][]int16, n)
-	copy(frames, s.preroll[len(s.preroll)-n:])
-	s.preroll = s.preroll[:0]
-	s.prerollMu.Unlock()
 
 	for _, f := range frames {
 		s.encMu.Lock()
@@ -732,7 +814,9 @@ func (s *session) startSilenceTimer(ms int) {
 	if ms <= 0 {
 		ms = 8000
 	}
+	s.logf("静默结束倒计时开始：%d 秒", ms/1000)
 	s.silenceTimer = time.AfterFunc(time.Duration(ms)*time.Millisecond, func() {
+		s.logf("静默结束倒计时到期")
 		s.dispatch(SigSilenceTimeout{})
 	})
 }

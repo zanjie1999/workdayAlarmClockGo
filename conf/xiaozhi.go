@@ -10,7 +10,7 @@ import (
 // 小智（xiaozhi）语音助手的配置，对应 json 里的 xiaozhi 字段。
 //
 // 默认关闭：这是可选功能，关着的时候它不占内存也不占麦克风。
-// 字段与 Android 端的 XiaozhiConfig 一一对应，方便两边行为一致。
+// 公共行为与 Android 端的 XiaozhiConfig 对齐，并保留 Go/Linux 设备专属选项。
 type XiaozhiSettings struct {
 	// Enabled 总开关，开启后后台自动连接并监听
 	Enabled bool `json:"enabled"`
@@ -30,6 +30,8 @@ type XiaozhiSettings struct {
 	PauseMedia bool `json:"pauseMedia"`
 	// WakeEnabled 语音唤醒开关；关掉后只能手动开始会话
 	WakeEnabled bool `json:"wakeEnabled"`
+	// DisableWakeDuringPlayback 播放音乐时暂停四麦前端，暂停或停止后恢复
+	DisableWakeDuringPlayback bool `json:"disableWakeDuringPlayback"`
 	// TalkInterrupt 播报中检测到有人说话就打断，重新聆听
 	TalkInterrupt bool `json:"talkInterrupt"`
 }
@@ -51,16 +53,17 @@ const (
 // DefaultXiaozhi 默认配置：关闭、走官方服务器、自动模式。
 func DefaultXiaozhi() XiaozhiSettings {
 	return XiaozhiSettings{
-		Enabled:          false,
-		WsUrl:            XiaozhiWsDefault,
-		Token:            "",
-		DeviceMac:        "",
-		ClientId:         "",
-		AutoContinue:     true,
-		SilenceTimeoutMs: 8000,
-		PauseMedia:       true,
-		WakeEnabled:      false,
-		TalkInterrupt:    false,
+		Enabled:                   false,
+		WsUrl:                     XiaozhiWsDefault,
+		Token:                     "",
+		DeviceMac:                 "",
+		ClientId:                  "",
+		AutoContinue:              true,
+		SilenceTimeoutMs:          8000,
+		PauseMedia:                true,
+		WakeEnabled:               false,
+		DisableWakeDuringPlayback: false,
+		TalkInterrupt:             false,
 	}
 }
 

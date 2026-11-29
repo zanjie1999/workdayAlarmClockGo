@@ -3,12 +3,15 @@
 package xiaozhi
 
 import (
+	"context"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"workdayAlarmClock/player"
 )
 
 // 厂商四麦前端服务：它自己把麦克风数据喂给 libvoice_trigger（唤醒词"小度小度"），
@@ -23,14 +26,14 @@ const (
 	frontEndBinary   = "/usr/bin/four_mic_front_end_alg_server"
 	wakeupCountFile  = "/usr/data/wakeup_count"
 	wakePollInterval = 200 * time.Millisecond
-	// 服务刚起来那几秒会自己写计数/清计数，等稳定了再取基线，免得开机就误唤醒
-	wakeWarmupDelay = 2 * time.Second
 )
 
 // wakeWatcher 唤醒监听。只在有厂商前端的设备上才起得来。
 type wakeWatcher struct {
-	log    func(string)
-	onWake func()
+	ctx                   context.Context
+	log                   func(string)
+	onWake                func()
+	disableDuringPlayback bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -54,13 +57,14 @@ func rnsWakeAvailable() bool {
 	return true
 }
 
-func startWakeWatcher(logf func(string), onWake func()) *wakeWatcher {
+func startWakeWatcher(ctx context.Context, logf func(string), onWake func(), disableDuringPlayback bool) *wakeWatcher {
 	if logf == nil {
 		logf = func(string) {}
 	}
-	w := &wakeWatcher{log: logf, onWake: onWake, stop: make(chan struct{}), done: make(chan struct{})}
-	if err := ensureFrontEndServer(logf); err != nil {
-		logf("启动四麦前端失败：" + err.Error())
+	w := &wakeWatcher{
+		ctx: ctx,
+		log: logf, onWake: onWake, disableDuringPlayback: disableDuringPlayback,
+		stop: make(chan struct{}), done: make(chan struct{}),
 	}
 	go w.loop()
 	return w
@@ -68,14 +72,14 @@ func startWakeWatcher(logf func(string), onWake func()) *wakeWatcher {
 
 // ensureFrontEndServer 没在跑就把四麦前端拉起来（采集和唤醒共用这一个进程）。
 func ensureFrontEndServer(logf func(string)) error {
-	if processRunning(frontEndBinary) {
+	frontEndProc.mu.Lock()
+	defer frontEndProc.mu.Unlock()
+	if processRunning() {
 		if logf != nil {
 			logf("四麦前端已在运行，直接复用")
 		}
 		return nil
 	}
-	frontEndProc.mu.Lock()
-	defer frontEndProc.mu.Unlock()
 	if frontEndProc.cmd != nil {
 		return nil
 	}
@@ -88,40 +92,112 @@ func ensureFrontEndServer(logf func(string)) error {
 		logf("已启动四麦前端 pid=" + strconv.Itoa(cmd.Process.Pid))
 	}
 	// 必须 Wait，否则子进程退出后会留僵尸
-	go func() { _ = cmd.Wait() }()
+	go func() {
+		_ = cmd.Wait()
+		frontEndProc.mu.Lock()
+		if frontEndProc.cmd == cmd {
+			frontEndProc.cmd = nil
+		}
+		frontEndProc.mu.Unlock()
+	}()
 	return nil
 }
 
-// stopFrontEndServer 关掉我们自己拉起来的四麦前端。
+// stopFrontEndServer 关闭四麦前端并解除客户端回调，释放系统音频服务。
 func stopFrontEndServer() {
+	stopRNSCapture()
 	frontEndProc.mu.Lock()
-	defer frontEndProc.mu.Unlock()
 	if frontEndProc.cmd != nil && frontEndProc.cmd.Process != nil {
 		_ = frontEndProc.cmd.Process.Kill()
 		frontEndProc.cmd = nil
 	}
+	for _, pid := range frontEndPIDs() {
+		if proc, err := os.FindProcess(pid); err == nil {
+			_ = proc.Kill()
+		}
+	}
+	frontEndProc.mu.Unlock()
+
+	// 服务重启后需要重新向前端注册采集回调。
+	rnsCapture.mu.Lock()
+	rnsCapture.started = false
+	rnsCapture.mu.Unlock()
+}
+
+func frontEndPIDs() []int {
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil
+	}
+	var pids []int
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		cmdline, err := os.ReadFile(filepath.Join("/proc", entry.Name(), "cmdline"))
+		if err != nil || len(cmdline) == 0 {
+			continue
+		}
+		program := strings.SplitN(string(cmdline), "\x00", 2)[0]
+		if filepath.Base(program) == filepath.Base(frontEndBinary) {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
 }
 
 func (w *wakeWatcher) loop() {
 	defer close(w.done)
-
-	// 服务启动那几秒会自己写一次计数，等它稳定后再取基线
-	time.Sleep(wakeWarmupDelay)
-	last := readWakeCount()
-	w.log("唤醒计数基线 " + strconv.FormatInt(last, 10))
-
+	serviceOn := false
+	initialized := false
+	last := int64(0)
+	nextStartAttempt := time.Time{}
 	ticker := time.NewTicker(wakePollInterval)
 	defer ticker.Stop()
 
 	for {
 		select {
+		case <-w.ctx.Done():
+			return
 		case <-w.stop:
 			return
 		case <-ticker.C:
+			wantService := !w.disableDuringPlayback || sessionActive.Load() || player.IsStop || player.IsPaused
+			if !initialized {
+				initialized = true
+				if !wantService {
+					stopFrontEndServer()
+					w.log("播放中，已关闭四麦前端与语音唤醒")
+				}
+			}
+			if wantService && !serviceOn && time.Now().After(nextStartAttempt) {
+				if err := ensureFrontEndServer(w.log); err != nil {
+					w.log("启动四麦前端失败：" + err.Error())
+					nextStartAttempt = time.Now().Add(2 * time.Second)
+					continue
+				}
+				serviceOn = true
+				last = readWakeCount()
+			}
+			if !wantService && serviceOn {
+				stopFrontEndServer()
+				serviceOn = false
+				w.log("播放中，已关闭四麦前端与语音唤醒")
+				continue
+			}
+			if !serviceOn {
+				continue
+			}
+			if !processRunning() {
+				serviceOn = false
+				nextStartAttempt = time.Time{}
+				continue
+			}
 			cur := readWakeCount()
 			if cur > last {
 				last = cur
-				// 顺手带上音频回调最近一次的整数，用来确认哪个是唤醒标志
+				// 顺手带上音频回调最近一次的整数，用来确认参数语义
 				a, b := lastCallbackInts()
 				w.log("检测到唤醒（最近回调 a=" + strconv.Itoa(a) + " b=" + strconv.Itoa(b) + "）")
 				if w.onWake != nil {
@@ -135,7 +211,7 @@ func (w *wakeWatcher) loop() {
 	}
 }
 
-// Stop 停监听，并收拾我们自己拉起来的服务。
+// Stop 停止语音唤醒监听；服务生命周期由小智会话和播放状态管理。
 func (w *wakeWatcher) Stop() {
 	w.once.Do(func() { close(w.stop) })
 	<-w.done
@@ -155,26 +231,6 @@ func readWakeCount() int64 {
 }
 
 // processRunning 扫 /proc 找同名进程，避免依赖 pgrep 这种不一定有的工具。
-func processRunning(binary string) bool {
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return false
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		if _, err := strconv.Atoi(e.Name()); err != nil {
-			continue
-		}
-		raw, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
-		if err != nil {
-			continue
-		}
-		cmdline := strings.ReplaceAll(string(raw), "\x00", " ")
-		if strings.Contains(cmdline, binary) {
-			return true
-		}
-	}
-	return false
+func processRunning() bool {
+	return len(frontEndPIDs()) > 0
 }

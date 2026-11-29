@@ -679,6 +679,9 @@ func Init(urlPrefix string) *gin.Engine {
 		if v := c.Query("wakeEnabled"); v != "" {
 			x.WakeEnabled = queryBool(v)
 		}
+		if v := c.Query("disableWakeDuringPlayback"); v != "" {
+			x.DisableWakeDuringPlayback = queryBool(v)
+		}
 		if v := c.Query("talkInterrupt"); v != "" {
 			x.TalkInterrupt = queryBool(v)
 		}
@@ -693,6 +696,15 @@ func Init(urlPrefix string) *gin.Engine {
 			if err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "silenceTimeoutMs 需要整数（毫秒）"})
 				return
+			}
+			// 范围与 Android 一致：2–60 秒，默认值为 8 秒。
+			if n <= 0 {
+				n = 8000
+			}
+			if n < 2000 {
+				n = 2000
+			} else if n > 60000 {
+				n = 60000
 			}
 			x.SilenceTimeoutMs = n
 		}

@@ -63,8 +63,8 @@ type (
 	SigSilenceTimeout struct{}
 	// SigVoiceLevel 采集到足够大的声音：listen 期间用来把静默计时往后推
 	SigVoiceLevel struct{}
-	// SigInterrupt 打断当前这轮（双击/唤醒词）
-	SigInterrupt struct{}
+	// SigInterrupt 打断当前这轮；Preroll 是在采集线程检测到起点时截取的音频
+	SigInterrupt struct{ Preroll [][]int16 }
 	// SigStop 主动结束
 	SigStop struct{ Reason string }
 	// SigTransportClosed 连接断开
