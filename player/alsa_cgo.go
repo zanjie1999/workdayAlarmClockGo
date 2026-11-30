@@ -27,45 +27,59 @@ typedef struct {
 	int resampled;
 } wa_alsa_pcm;
 
+// 出错时用来定位是哪一步挂的：错误信息里带上最后执行的那一步。
+static const char *g_wa_step = "-";
+
+static const char *wa_alsa_step(void) {
+	return g_wa_step;
+}
+
+#define WA_CALL(step, expr) do { \
+	g_wa_step = (step); \
+	if ((err = (expr)) < 0) return err; \
+} while (0)
+
 static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int channels, unsigned long *buffer_frames, unsigned int *actual_rate) {
 	snd_pcm_hw_params_t *hw;
 	snd_pcm_hw_params_alloca(&hw);
-	int err = snd_pcm_hw_params_any(pcm, hw);
-	if (err < 0) return err;
-	if ((err = snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0) return err;
-	if ((err = snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE)) < 0) return err;
-	if ((err = snd_pcm_hw_params_set_channels(pcm, hw, channels)) < 0) return err;
+	int err;
+
+	WA_CALL("hw_any", snd_pcm_hw_params_any(pcm, hw));
+	WA_CALL("hw_access", snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED));
+	WA_CALL("hw_format", snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE));
+	WA_CALL("hw_channels", snd_pcm_hw_params_set_channels(pcm, hw, channels));
 
 	unsigned int actual_rate_v = rate;
 	int dir = 0;
-	if ((err = snd_pcm_hw_params_set_rate_near(pcm, hw, &actual_rate_v, &dir)) < 0) return err;
+	WA_CALL("hw_rate", snd_pcm_hw_params_set_rate_near(pcm, hw, &actual_rate_v, &dir));
 
 	unsigned int period_time = 10000;
 	dir = 0;
-	if ((err = snd_pcm_hw_params_set_period_time_near(pcm, hw, &period_time, &dir)) < 0) return err;
+	WA_CALL("hw_period_time", snd_pcm_hw_params_set_period_time_near(pcm, hw, &period_time, &dir));
 	unsigned int buffer_time = 40000;
 	dir = 0;
-	if ((err = snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buffer_time, &dir)) < 0) return err;
-	if ((err = snd_pcm_hw_params(pcm, hw)) < 0) return err;
+	WA_CALL("hw_buffer_time", snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buffer_time, &dir));
+	WA_CALL("hw_params", snd_pcm_hw_params(pcm, hw));
 
 	// hw_params 之后 hw 里就是真正生效的参数了。set_rate_near 不会失败，
 	// 它只会就近给一个别的值，所以必须读回来对一下。
-	if ((err = snd_pcm_hw_params_get_rate(hw, &actual_rate_v, &dir)) < 0) return err;
+	WA_CALL("get_rate", snd_pcm_hw_params_get_rate(hw, &actual_rate_v, &dir));
 	*actual_rate = actual_rate_v;
 
 	snd_pcm_uframes_t period_size = 0;
 	snd_pcm_uframes_t buffer_size = 0;
-	if ((err = snd_pcm_hw_params_get_period_size(hw, &period_size, &dir)) < 0) return err;
-	if ((err = snd_pcm_hw_params_get_buffer_size(hw, &buffer_size)) < 0) return err;
+	WA_CALL("get_period_size", snd_pcm_hw_params_get_period_size(hw, &period_size, &dir));
+	WA_CALL("get_buffer_size", snd_pcm_hw_params_get_buffer_size(hw, &buffer_size));
 	*buffer_frames = (unsigned long)buffer_size;
 
 	snd_pcm_sw_params_t *sw;
 	snd_pcm_sw_params_alloca(&sw);
-	if ((err = snd_pcm_sw_params_current(pcm, sw)) < 0) return err;
-	if ((err = snd_pcm_sw_params_set_avail_min(pcm, sw, period_size)) < 0) return err;
-	if ((err = snd_pcm_sw_params_set_start_threshold(pcm, sw, 1)) < 0) return err;
-	if ((err = snd_pcm_sw_params_set_stop_threshold(pcm, sw, buffer_size)) < 0) return err;
-	return snd_pcm_sw_params(pcm, sw);
+	WA_CALL("sw_current", snd_pcm_sw_params_current(pcm, sw));
+	WA_CALL("sw_avail_min", snd_pcm_sw_params_set_avail_min(pcm, sw, period_size));
+	WA_CALL("sw_start", snd_pcm_sw_params_set_start_threshold(pcm, sw, 1));
+	WA_CALL("sw_stop", snd_pcm_sw_params_set_stop_threshold(pcm, sw, buffer_size));
+	WA_CALL("sw_params", snd_pcm_sw_params(pcm, sw));
+	return 0;
 }
 
 // wa_alsa_open 打开声卡。设备不吃流的采样率、自己又不重采样时（PulseAudio 插件、
@@ -78,6 +92,7 @@ static wa_alsa_pcm *wa_alsa_open(unsigned int rate, unsigned int channels, const
 		return NULL;
 	}
 	*actual_rate = 0;
+	g_wa_step = "open";
 	*err = snd_pcm_open(&ctx->pcm, device, SND_PCM_STREAM_PLAYBACK, 0);
 	if (*err < 0) {
 		free(ctx);
@@ -85,6 +100,7 @@ static wa_alsa_pcm *wa_alsa_open(unsigned int rate, unsigned int channels, const
 	}
 	unsigned long buffer_frames = 0;
 	unsigned int got = 0;
+	g_wa_step = "configure";
 	*err = wa_alsa_configure(ctx->pcm, rate, channels, &buffer_frames, &got);
 	if (*err < 0) {
 		snd_pcm_close(ctx->pcm);
@@ -101,7 +117,9 @@ static wa_alsa_pcm *wa_alsa_open(unsigned int rate, unsigned int channels, const
 		if (strncmp(device, "plug:", 5) != 0) {
 			char plug_name[256];
 			snprintf(plug_name, sizeof(plug_name), "plug:%s", device);
+			g_wa_step = "plug_open";
 			if (snd_pcm_open(&plug, plug_name, SND_PCM_STREAM_PLAYBACK, 0) >= 0) {
+				g_wa_step = "plug_configure";
 				if (wa_alsa_configure(plug, rate, channels, &plug_frames, &plug_rate) >= 0 && plug_rate == rate) {
 					snd_pcm_close(ctx->pcm);
 					ctx->pcm = plug;
@@ -116,6 +134,7 @@ static wa_alsa_pcm *wa_alsa_open(unsigned int rate, unsigned int channels, const
 		}
 		snd_pcm_close(ctx->pcm);
 		free(ctx);
+		g_wa_step = "rate_mismatch";
 		*err = -EINVAL;
 		return NULL;
 	}
@@ -395,11 +414,13 @@ func openALSAPCM(rate, channels int) (*C.wa_alsa_pcm, error) {
 	var actual C.uint
 	pcm := C.wa_alsa_open(C.uint(rate), C.uint(channels), device, &openErr, &actual)
 	if pcm == nil {
+		step := C.GoString(C.wa_alsa_step())
 		if got := int(actual); got > 0 && got != rate {
-			return nil, fmt.Errorf("alsa open %s: %s（流是 %dHz，设备只给 %dHz，plug 重采样也没起来）",
-				alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))), rate, got)
+			return nil, fmt.Errorf("alsa open %s: %s（step=%s，流 %dHz 设备 %dHz %dch，plug 重采样也没起来）",
+				alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))), step, rate, got, channels)
 		}
-		return nil, fmt.Errorf("alsa open %s: %s", alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))))
+		return nil, fmt.Errorf("alsa open %s: %s（step=%s，流 %dHz %dch）",
+			alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))), step, rate, channels)
 	}
 	if C.wa_alsa_resampled(pcm) != 0 {
 		log.Printf("alsa: 设备不支持 %dHz，已用 plug 层重采样（设备实际 %dHz）", rate, uint(C.wa_alsa_rate(pcm)))
