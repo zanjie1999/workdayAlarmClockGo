@@ -29,50 +29,76 @@ typedef struct {
 
 // 出错时用来定位是哪一步挂的：错误信息里带上最后执行的那一步。
 static const char *g_wa_step = "-";
+// 设置完参数、以及 hw_params 之后各自读到的采样率，用来确认插件到底认成了多少。
+static unsigned int g_wa_rate_before = 0;
+static unsigned int g_wa_rate_after = 0;
 
 static const char *wa_alsa_step(void) {
 	return g_wa_step;
 }
 
-#define WA_CALL(step, expr) do { \
+static unsigned int wa_alsa_rate_before(void) {
+	return g_wa_rate_before;
+}
+
+static unsigned int wa_alsa_rate_after(void) {
+	return g_wa_rate_after;
+}
+
+#define WA_TRY(step, expr) do { \
 	g_wa_step = (step); \
-	if ((err = (expr)) < 0) return err; \
+	if ((err = (expr)) < 0) goto done; \
 } while (0)
 
 static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int channels, unsigned long *buffer_frames, unsigned int *actual_rate) {
-	snd_pcm_hw_params_t *hw;
-	snd_pcm_hw_params_alloca(&hw);
-	int err;
+	int err = 0;
+	// 这里不用 alloca：参数对象的大小由运行库决定，堆上分配更好排查，
+	// 也避免和交叉编译出来的栈帧打交道。
+	snd_pcm_hw_params_t *hw = (snd_pcm_hw_params_t *)calloc(1, snd_pcm_hw_params_sizeof());
+	if (hw == NULL) {
+		return -ENOMEM;
+	}
 
-	WA_CALL("hw_any", snd_pcm_hw_params_any(pcm, hw));
-	WA_CALL("hw_access", snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED));
-	WA_CALL("hw_format", snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE));
-	WA_CALL("hw_channels", snd_pcm_hw_params_set_channels(pcm, hw, channels));
+	WA_TRY("hw_any", snd_pcm_hw_params_any(pcm, hw));
+	WA_TRY("hw_access", snd_pcm_hw_params_set_access(pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED));
+	WA_TRY("hw_format", snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE));
+	WA_TRY("hw_channels", snd_pcm_hw_params_set_channels(pcm, hw, channels));
 
 	unsigned int actual_rate_v = rate;
 	int dir = 0;
-	WA_CALL("hw_rate", snd_pcm_hw_params_set_rate_near(pcm, hw, &actual_rate_v, &dir));
+	WA_TRY("hw_rate", snd_pcm_hw_params_set_rate_near(pcm, hw, &actual_rate_v, &dir));
 
 	unsigned int period_time = 10000;
 	dir = 0;
-	WA_CALL("hw_period_time", snd_pcm_hw_params_set_period_time_near(pcm, hw, &period_time, &dir));
+	WA_TRY("hw_period_time", snd_pcm_hw_params_set_period_time_near(pcm, hw, &period_time, &dir));
 	unsigned int buffer_time = 40000;
 	dir = 0;
-	WA_CALL("hw_buffer_time", snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buffer_time, &dir));
-	WA_CALL("hw_params", snd_pcm_hw_params(pcm, hw));
+	WA_TRY("hw_buffer_time", snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buffer_time, &dir));
+
+	{
+		unsigned int check = 0;
+		if (snd_pcm_hw_params_get_rate(hw, &check, &dir) >= 0) {
+			g_wa_rate_before = check;
+		}
+	}
+
+	WA_TRY("hw_params", snd_pcm_hw_params(pcm, hw));
 
 	// hw_params 之后，有些插件不会把实际生效的参数写回传进去的对象（这台设备的
 	// pulse 就是，rate 读回来是 0）。所以先用 current 从 PCM 上重新取一份，
 	// 取不到才沿用 set_rate_near 给的值，免得把 0 当成"设备不支持"。
 	snd_pcm_uframes_t period_size = 0;
 	snd_pcm_uframes_t buffer_size = 0;
-	if (snd_pcm_hw_params_current(pcm, hw) >= 0) {
+	{
 		unsigned int cur_rate = 0;
-		if (snd_pcm_hw_params_get_rate(hw, &cur_rate, &dir) >= 0 && cur_rate > 0) {
-			actual_rate_v = cur_rate;
+		if (snd_pcm_hw_params_current(pcm, hw) >= 0) {
+			if (snd_pcm_hw_params_get_rate(hw, &cur_rate, &dir) >= 0 && cur_rate > 0) {
+				actual_rate_v = cur_rate;
+			}
+			snd_pcm_hw_params_get_period_size(hw, &period_size, &dir);
+			snd_pcm_hw_params_get_buffer_size(hw, &buffer_size);
 		}
-		snd_pcm_hw_params_get_period_size(hw, &period_size, &dir);
-		snd_pcm_hw_params_get_buffer_size(hw, &buffer_size);
+		g_wa_rate_after = cur_rate;
 	}
 	if (period_size == 0) {
 		period_size = (snd_pcm_uframes_t)(rate / 100);
@@ -85,12 +111,15 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 
 	snd_pcm_sw_params_t *sw;
 	snd_pcm_sw_params_alloca(&sw);
-	WA_CALL("sw_current", snd_pcm_sw_params_current(pcm, sw));
-	WA_CALL("sw_avail_min", snd_pcm_sw_params_set_avail_min(pcm, sw, period_size));
-	WA_CALL("sw_start", snd_pcm_sw_params_set_start_threshold(pcm, sw, 1));
-	WA_CALL("sw_stop", snd_pcm_sw_params_set_stop_threshold(pcm, sw, buffer_size));
-	WA_CALL("sw_params", snd_pcm_sw_params(pcm, sw));
-	return 0;
+	WA_TRY("sw_current", snd_pcm_sw_params_current(pcm, sw));
+	WA_TRY("sw_avail_min", snd_pcm_sw_params_set_avail_min(pcm, sw, period_size));
+	WA_TRY("sw_start", snd_pcm_sw_params_set_start_threshold(pcm, sw, 1));
+	WA_TRY("sw_stop", snd_pcm_sw_params_set_stop_threshold(pcm, sw, buffer_size));
+	WA_TRY("sw_params", snd_pcm_sw_params(pcm, sw));
+
+done:
+	free(hw);
+	return err;
 }
 
 // wa_alsa_open 打开声卡。设备不吃流的采样率、自己又不重采样时（PulseAudio 插件、
@@ -436,6 +465,8 @@ func openALSAPCM(rate, channels int) (*C.wa_alsa_pcm, error) {
 	if C.wa_alsa_resampled(pcm) != 0 {
 		log.Printf("alsa: 设备不支持 %dHz，已用 plug 层重采样（设备实际 %dHz）", rate, uint(C.wa_alsa_rate(pcm)))
 	}
+	log.Printf("alsa: %s 请求 %dHz，设置后=%dHz，hw_params 后=%dHz", alsaDevice(), rate,
+		uint(C.wa_alsa_rate_before()), uint(C.wa_alsa_rate_after()))
 	return pcm, nil
 }
 
