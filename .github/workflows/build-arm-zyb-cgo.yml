@@ -93,7 +93,7 @@ jobs:
               --disable-static \
               --enable-shared \
               --disable-python \
-              --without-versioned
+              --with-versioned
             make -j"$(nproc)"
             make DESTDIR="$ALSA_STAGE" install
           )

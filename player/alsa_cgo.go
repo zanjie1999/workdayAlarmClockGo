@@ -12,6 +12,18 @@ package player
 #include <strings.h>
 #include <string.h>
 
+// 某些交叉构建用的 libasound 是 --without-versioned 编出来的，链接产物里
+// snd_pcm_hw_params_* 的引用不带符号版本；运行时会绑到最早的 ALSA_0.9 旧 ABI：
+// set_rate_near 的 val 按值传、get_rate 走返回值，于是 48000 被当成指针值选到
+// PA_RATE_MAX(384000)，get_rate 又把方向值 0 写进 val。直接调带唯一名字的内部
+// 符号，在带版本和不带版本的 libasound 上都是同一套新 ABI，其他设备不受影响。
+extern int __snd_pcm_hw_params_set_rate_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, unsigned int *val, int *dir);
+extern int __snd_pcm_hw_params_get_rate(const snd_pcm_hw_params_t *params, unsigned int *val, int *dir);
+extern int __snd_pcm_hw_params_set_period_time_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, unsigned int *val, int *dir);
+extern int __snd_pcm_hw_params_set_buffer_time_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, unsigned int *val, int *dir);
+extern int __snd_pcm_hw_params_get_period_size(const snd_pcm_hw_params_t *params, snd_pcm_uframes_t *val, int *dir);
+extern int __snd_pcm_hw_params_get_buffer_size(const snd_pcm_hw_params_t *params, snd_pcm_uframes_t *val);
+
 typedef struct {
 	snd_pcm_t *pcm;
 	unsigned int frame_bytes;
@@ -30,11 +42,17 @@ typedef struct {
 // 出错时用来定位是哪一步挂的：错误信息里带上最后执行的那一步。
 static const char *g_wa_step = "-";
 // 设置完参数、以及 hw_params 之后各自读到的采样率，用来确认插件到底认成了多少。
+static unsigned int g_wa_rate_near = 0;
 static unsigned int g_wa_rate_before = 0;
 static unsigned int g_wa_rate_after = 0;
+static unsigned long g_wa_sizeof = 0;
 
 static const char *wa_alsa_step(void) {
 	return g_wa_step;
+}
+
+static unsigned int wa_alsa_rate_near(void) {
+	return g_wa_rate_near;
 }
 
 static unsigned int wa_alsa_rate_before(void) {
@@ -45,6 +63,10 @@ static unsigned int wa_alsa_rate_after(void) {
 	return g_wa_rate_after;
 }
 
+static unsigned long wa_alsa_sizeof(void) {
+	return g_wa_sizeof;
+}
+
 #define WA_TRY(step, expr) do { \
 	g_wa_step = (step); \
 	if ((err = (expr)) < 0) goto done; \
@@ -53,8 +75,14 @@ static unsigned int wa_alsa_rate_after(void) {
 static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int channels, unsigned long *buffer_frames, unsigned int *actual_rate) {
 	int err = 0;
 	// 这里不用 alloca：参数对象的大小由运行库决定，堆上分配更好排查，
-	// 也避免和交叉编译出来的栈帧打交道。
-	snd_pcm_hw_params_t *hw = (snd_pcm_hw_params_t *)calloc(1, snd_pcm_hw_params_sizeof());
+	// 也避免和交叉编译出来的栈帧打交道。多加一截余量，防止某些版本
+	// snd_pcm_hw_params_sizeof() 报小了导致写越界。
+	size_t need = snd_pcm_hw_params_sizeof();
+	g_wa_sizeof = (unsigned long)need;
+	if (need < 4096) {
+		need = 4096;
+	}
+	snd_pcm_hw_params_t *hw = (snd_pcm_hw_params_t *)calloc(1, need);
 	if (hw == NULL) {
 		return -ENOMEM;
 	}
@@ -66,18 +94,19 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 
 	unsigned int actual_rate_v = rate;
 	int dir = 0;
-	WA_TRY("hw_rate", snd_pcm_hw_params_set_rate_near(pcm, hw, &actual_rate_v, &dir));
+	WA_TRY("hw_rate", __snd_pcm_hw_params_set_rate_near(pcm, hw, &actual_rate_v, &dir));
+	g_wa_rate_near = actual_rate_v;
 
 	unsigned int period_time = 10000;
 	dir = 0;
-	WA_TRY("hw_period_time", snd_pcm_hw_params_set_period_time_near(pcm, hw, &period_time, &dir));
+	WA_TRY("hw_period_time", __snd_pcm_hw_params_set_period_time_near(pcm, hw, &period_time, &dir));
 	unsigned int buffer_time = 40000;
 	dir = 0;
-	WA_TRY("hw_buffer_time", snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buffer_time, &dir));
+	WA_TRY("hw_buffer_time", __snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buffer_time, &dir));
 
 	{
 		unsigned int check = 0;
-		if (snd_pcm_hw_params_get_rate(hw, &check, &dir) >= 0) {
+		if (__snd_pcm_hw_params_get_rate(hw, &check, &dir) >= 0) {
 			g_wa_rate_before = check;
 		}
 	}
@@ -92,11 +121,11 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 	{
 		unsigned int cur_rate = 0;
 		if (snd_pcm_hw_params_current(pcm, hw) >= 0) {
-			if (snd_pcm_hw_params_get_rate(hw, &cur_rate, &dir) >= 0 && cur_rate > 0) {
+			if (__snd_pcm_hw_params_get_rate(hw, &cur_rate, &dir) >= 0 && cur_rate > 0) {
 				actual_rate_v = cur_rate;
 			}
-			snd_pcm_hw_params_get_period_size(hw, &period_size, &dir);
-			snd_pcm_hw_params_get_buffer_size(hw, &buffer_size);
+			__snd_pcm_hw_params_get_period_size(hw, &period_size, &dir);
+			__snd_pcm_hw_params_get_buffer_size(hw, &buffer_size);
 		}
 		g_wa_rate_after = cur_rate;
 	}
@@ -465,8 +494,8 @@ func openALSAPCM(rate, channels int) (*C.wa_alsa_pcm, error) {
 	if C.wa_alsa_resampled(pcm) != 0 {
 		log.Printf("alsa: 设备不支持 %dHz，已用 plug 层重采样（设备实际 %dHz）", rate, uint(C.wa_alsa_rate(pcm)))
 	}
-	log.Printf("alsa: %s 请求 %dHz，设置后=%dHz，hw_params 后=%dHz", alsaDevice(), rate,
-		uint(C.wa_alsa_rate_before()), uint(C.wa_alsa_rate_after()))
+	log.Printf("alsa: %s 请求 %dHz，set_rate_near 返回=%d，对象里=%d，hw_params 后=%d，sizeof=%d", alsaDevice(), rate,
+		uint(C.wa_alsa_rate_near()), uint(C.wa_alsa_rate_before()), uint(C.wa_alsa_rate_after()), uint(C.wa_alsa_sizeof()))
 	return pcm, nil
 }
 

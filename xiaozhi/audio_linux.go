@@ -10,6 +10,13 @@ package xiaozhi
 #include <stdlib.h>
 #include <string.h>
 
+// 与 player/alsa_cgo.go 同样的问题：未带符号版本的引用在某些设备上会绑到
+// ALSA_0.9 旧 ABI（val 按值传），导致 48000 被当成指针值选到 PA_RATE_MAX。
+// 这几个内部符号在带版本/不带版本的 libasound 上都是新 ABI，跨设备一致。
+extern int __snd_pcm_hw_params_set_rate_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, unsigned int *val, int *dir);
+extern int __snd_pcm_hw_params_set_period_time_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, unsigned int *val, int *dir);
+extern int __snd_pcm_hw_params_set_buffer_time_near(snd_pcm_t *pcm, snd_pcm_hw_params_t *params, unsigned int *val, int *dir);
+
 // wx_pcm 一收一放共用的句柄。stream: 0=播放 1=采集。
 typedef struct {
 	snd_pcm_t *pcm;
@@ -42,7 +49,7 @@ static wx_pcm *wx_pcm_open(const char *dev, int stream, unsigned int rate, int c
 
 	unsigned int actual = rate;
 	int dir2 = 0;
-	if (snd_pcm_hw_params_set_rate_near(p->pcm, hw, &actual, &dir2) < 0) {
+	if (__snd_pcm_hw_params_set_rate_near(p->pcm, hw, &actual, &dir2) < 0) {
 		snd_pcm_close(p->pcm);
 		free(p);
 		return NULL;
@@ -51,10 +58,10 @@ static wx_pcm *wx_pcm_open(const char *dev, int stream, unsigned int rate, int c
 	// 20ms 周期、80ms 缓冲：够稳又不至于延迟太大
 	unsigned int period = 20000;
 	dir2 = 0;
-	snd_pcm_hw_params_set_period_time_near(p->pcm, hw, &period, &dir2);
+	__snd_pcm_hw_params_set_period_time_near(p->pcm, hw, &period, &dir2);
 	unsigned int buffer = 80000;
 	dir2 = 0;
-	snd_pcm_hw_params_set_buffer_time_near(p->pcm, hw, &buffer, &dir2);
+	__snd_pcm_hw_params_set_buffer_time_near(p->pcm, hw, &buffer, &dir2);
 
 	if (snd_pcm_hw_params(p->pcm, hw) < 0) {
 		snd_pcm_close(p->pcm);
