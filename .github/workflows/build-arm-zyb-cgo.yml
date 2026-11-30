@@ -7,6 +7,8 @@ name: Build ARM (zyb smartpen) CGO binary (libjpeg + ALSA)
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: write

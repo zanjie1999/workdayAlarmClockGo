@@ -279,6 +279,18 @@ func latest() (*Release, error) {
 
 // pickAsset 选出要下载的文件
 func pickAsset(rel *Release) *Asset {
+	// 优先匹配当前正在运行的二进制文件名，以便不同设备变体能更新到
+	// 同名版本（例如 arm-zyb、arm-youdao、arm-kindle）。
+	if exe, err := selfPath(); err == nil {
+		currentName := filepath.Base(exe)
+		for i := range rel.Assets {
+			if rel.Assets[i].Name == currentName {
+				return &rel.Assets[i]
+			}
+		}
+	}
+
+	// Release 没提供同名文件时，退回按当前系统架构选择通用产物。
 	want := PlatformAsset()
 	if want == "" {
 		return nil

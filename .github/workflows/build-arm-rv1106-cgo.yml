@@ -4,6 +4,8 @@ name: Build ARM (libjpeg) with RV1106 uClibc toolchain
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: write

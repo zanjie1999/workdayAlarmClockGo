@@ -2,6 +2,8 @@ name: Build MIPS little-endian CGO binary (libjpeg)
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
 
 permissions:
   contents: write
