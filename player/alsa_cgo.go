@@ -61,15 +61,26 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 	WA_CALL("hw_buffer_time", snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buffer_time, &dir));
 	WA_CALL("hw_params", snd_pcm_hw_params(pcm, hw));
 
-	// hw_params 之后 hw 里就是真正生效的参数了。set_rate_near 不会失败，
-	// 它只会就近给一个别的值，所以必须读回来对一下。
-	WA_CALL("get_rate", snd_pcm_hw_params_get_rate(hw, &actual_rate_v, &dir));
-	*actual_rate = actual_rate_v;
-
+	// hw_params 之后，有些插件不会把实际生效的参数写回传进去的对象（这台设备的
+	// pulse 就是，rate 读回来是 0）。所以先用 current 从 PCM 上重新取一份，
+	// 取不到才沿用 set_rate_near 给的值，免得把 0 当成"设备不支持"。
 	snd_pcm_uframes_t period_size = 0;
 	snd_pcm_uframes_t buffer_size = 0;
-	WA_CALL("get_period_size", snd_pcm_hw_params_get_period_size(hw, &period_size, &dir));
-	WA_CALL("get_buffer_size", snd_pcm_hw_params_get_buffer_size(hw, &buffer_size));
+	if (snd_pcm_hw_params_current(pcm, hw) >= 0) {
+		unsigned int cur_rate = 0;
+		if (snd_pcm_hw_params_get_rate(hw, &cur_rate, &dir) >= 0 && cur_rate > 0) {
+			actual_rate_v = cur_rate;
+		}
+		snd_pcm_hw_params_get_period_size(hw, &period_size, &dir);
+		snd_pcm_hw_params_get_buffer_size(hw, &buffer_size);
+	}
+	if (period_size == 0) {
+		period_size = (snd_pcm_uframes_t)(rate / 100);
+	}
+	if (buffer_size == 0) {
+		buffer_size = period_size * 4;
+	}
+	*actual_rate = actual_rate_v;
 	*buffer_frames = (unsigned long)buffer_size;
 
 	snd_pcm_sw_params_t *sw;
@@ -419,8 +430,8 @@ func openALSAPCM(rate, channels int) (*C.wa_alsa_pcm, error) {
 			return nil, fmt.Errorf("alsa open %s: %s（step=%s，流 %dHz 设备 %dHz %dch，plug 重采样也没起来）",
 				alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))), step, rate, got, channels)
 		}
-		return nil, fmt.Errorf("alsa open %s: %s（step=%s，流 %dHz %dch）",
-			alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))), step, rate, channels)
+		return nil, fmt.Errorf("alsa open %s: %s（step=%s，流 %dHz %dch，get_rate 原始值=%d）",
+			alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))), step, rate, channels, uint32(actual))
 	}
 	if C.wa_alsa_resampled(pcm) != 0 {
 		log.Printf("alsa: 设备不支持 %dHz，已用 plug 层重采样（设备实际 %dHz）", rate, uint(C.wa_alsa_rate(pcm)))
