@@ -10,6 +10,7 @@ package player
 #include <stdio.h>
 #include <stdint.h>
 #include <strings.h>
+#include <string.h>
 
 typedef struct {
 	snd_pcm_t *pcm;
@@ -20,9 +21,13 @@ typedef struct {
 	// 欠载次数。卡顿期间声卡空转，时间轴已经被吃掉，这个数用来解释
 	// "为什么不该再按卡顿时长补丢"。
 	unsigned long xruns;
+	// 设备实际生效的采样率，和 set_rate_near 请求的可能不一样。
+	unsigned int rate;
+	// 1 表示设备吃不下流的采样率，外面套了一层 plug 做重采样。
+	int resampled;
 } wa_alsa_pcm;
 
-static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int channels, unsigned long *buffer_frames) {
+static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int channels, unsigned long *buffer_frames, unsigned int *actual_rate) {
 	snd_pcm_hw_params_t *hw;
 	snd_pcm_hw_params_alloca(&hw);
 	int err = snd_pcm_hw_params_any(pcm, hw);
@@ -31,9 +36,9 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 	if ((err = snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S16_LE)) < 0) return err;
 	if ((err = snd_pcm_hw_params_set_channels(pcm, hw, channels)) < 0) return err;
 
-	unsigned int actual_rate = rate;
+	unsigned int actual_rate_v = rate;
 	int dir = 0;
-	if ((err = snd_pcm_hw_params_set_rate_near(pcm, hw, &actual_rate, &dir)) < 0) return err;
+	if ((err = snd_pcm_hw_params_set_rate_near(pcm, hw, &actual_rate_v, &dir)) < 0) return err;
 
 	unsigned int period_time = 10000;
 	dir = 0;
@@ -42,6 +47,11 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 	dir = 0;
 	if ((err = snd_pcm_hw_params_set_buffer_time_near(pcm, hw, &buffer_time, &dir)) < 0) return err;
 	if ((err = snd_pcm_hw_params(pcm, hw)) < 0) return err;
+
+	// hw_params 之后 hw 里就是真正生效的参数了。set_rate_near 不会失败，
+	// 它只会就近给一个别的值，所以必须读回来对一下。
+	if ((err = snd_pcm_hw_params_get_rate(hw, &actual_rate_v, &dir)) < 0) return err;
+	*actual_rate = actual_rate_v;
 
 	snd_pcm_uframes_t period_size = 0;
 	snd_pcm_uframes_t buffer_size = 0;
@@ -58,24 +68,58 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 	return snd_pcm_sw_params(pcm, sw);
 }
 
-static wa_alsa_pcm *wa_alsa_open(unsigned int rate, unsigned int channels, const char *device, int *err) {
+// wa_alsa_open 打开声卡。设备不吃流的采样率、自己又不重采样时（PulseAudio 插件、
+// 只认 48k 的编解码器都这样），再套一层 plug 重开一次；还不行就报错，
+// 不硬着头皮放——那种情况声音会整体加速/变调。
+static wa_alsa_pcm *wa_alsa_open(unsigned int rate, unsigned int channels, const char *device, int *err, unsigned int *actual_rate) {
 	wa_alsa_pcm *ctx = (wa_alsa_pcm *)calloc(1, sizeof(*ctx));
 	if (ctx == NULL) {
 		*err = -ENOMEM;
 		return NULL;
 	}
+	*actual_rate = 0;
 	*err = snd_pcm_open(&ctx->pcm, device, SND_PCM_STREAM_PLAYBACK, 0);
 	if (*err < 0) {
 		free(ctx);
 		return NULL;
 	}
 	unsigned long buffer_frames = 0;
-	*err = wa_alsa_configure(ctx->pcm, rate, channels, &buffer_frames);
+	unsigned int got = 0;
+	*err = wa_alsa_configure(ctx->pcm, rate, channels, &buffer_frames, &got);
 	if (*err < 0) {
 		snd_pcm_close(ctx->pcm);
 		free(ctx);
 		return NULL;
 	}
+	*actual_rate = got;
+	ctx->rate = got;
+
+	if (got != rate) {
+		snd_pcm_t *plug = NULL;
+		unsigned long plug_frames = 0;
+		unsigned int plug_rate = 0;
+		if (strncmp(device, "plug:", 5) != 0) {
+			char plug_name[256];
+			snprintf(plug_name, sizeof(plug_name), "plug:%s", device);
+			if (snd_pcm_open(&plug, plug_name, SND_PCM_STREAM_PLAYBACK, 0) >= 0) {
+				if (wa_alsa_configure(plug, rate, channels, &plug_frames, &plug_rate) >= 0 && plug_rate == rate) {
+					snd_pcm_close(ctx->pcm);
+					ctx->pcm = plug;
+					// rate 保留设备原本的值，日志里要报"设备只给多少"，不是 plug 表面的值
+					ctx->resampled = 1;
+					ctx->frame_bytes = channels * sizeof(int16_t);
+					ctx->buffer_frames = plug_frames;
+					return ctx;
+				}
+				snd_pcm_close(plug);
+			}
+		}
+		snd_pcm_close(ctx->pcm);
+		free(ctx);
+		*err = -EINVAL;
+		return NULL;
+	}
+
 	ctx->frame_bytes = channels * sizeof(int16_t);
 	ctx->buffer_frames = buffer_frames;
 	return ctx;
@@ -87,6 +131,22 @@ static unsigned long wa_alsa_buffer_frames(wa_alsa_pcm *ctx) {
 		return 0;
 	}
 	return ctx->buffer_frames;
+}
+
+// 设备实际生效的采样率。
+static unsigned int wa_alsa_rate(wa_alsa_pcm *ctx) {
+	if (ctx == NULL) {
+		return 0;
+	}
+	return ctx->rate;
+}
+
+// 1 表示设备吃不下流的采样率，外面套了一层 plug 重采样。
+static int wa_alsa_resampled(wa_alsa_pcm *ctx) {
+	if (ctx == NULL) {
+		return 0;
+	}
+	return ctx->resampled;
 }
 
 static long wa_alsa_write(wa_alsa_pcm *ctx, void *data, unsigned long frames) {
@@ -326,6 +386,27 @@ func alsaBackendAvailable() bool {
 	return false
 }
 
+// openALSAPCM 打开声卡。设备自己不吃流的采样率时，C 层会套一层 plug 重采样，
+// 这里只负责把实际速率翻成日志和错误信息，别让"速度快得离谱"这种问题再静默发生。
+func openALSAPCM(rate, channels int) (*C.wa_alsa_pcm, error) {
+	device := C.CString(alsaDevice())
+	defer C.free(unsafe.Pointer(device))
+	var openErr C.int
+	var actual C.uint
+	pcm := C.wa_alsa_open(C.uint(rate), C.uint(channels), device, &openErr, &actual)
+	if pcm == nil {
+		if got := int(actual); got > 0 && got != rate {
+			return nil, fmt.Errorf("alsa open %s: %s（流是 %dHz，设备只给 %dHz，plug 重采样也没起来）",
+				alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))), rate, got)
+		}
+		return nil, fmt.Errorf("alsa open %s: %s", alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))))
+	}
+	if C.wa_alsa_resampled(pcm) != 0 {
+		log.Printf("alsa: 设备不支持 %dHz，已用 plug 层重采样（设备实际 %dHz）", rate, uint(C.wa_alsa_rate(pcm)))
+	}
+	return pcm, nil
+}
+
 func alsaPlayURL(url string) error {
 	ensureALSAConfig()
 	stream, err := openMP3(url)
@@ -351,12 +432,9 @@ func alsaPlayURL(url string) error {
 	}
 	SetPCMRate(decoder.SampleRate())
 
-	var openErr C.int
-	device := C.CString(alsaDevice())
-	defer C.free(unsafe.Pointer(device))
-	pcm := C.wa_alsa_open(C.uint(decoder.SampleRate()), 2, device, &openErr)
-	if pcm == nil {
-		return fmt.Errorf("alsa open %s: %s", alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))))
+	pcm, err := openALSAPCM(decoder.SampleRate(), 2)
+	if err != nil {
+		return err
 	}
 	alsaPCMmu.Lock()
 	alsaCurrentPCM = pcm
@@ -423,12 +501,9 @@ func alsaPlayURL(url string) error {
 
 func alsaPlayPCMStream(r io.Reader, rate, channels int, remoteAddr string) error {
 	ensureALSAConfig()
-	var openErr C.int
-	device := C.CString(alsaDevice())
-	defer C.free(unsafe.Pointer(device))
-	pcm := C.wa_alsa_open(C.uint(rate), C.uint(channels), device, &openErr)
-	if pcm == nil {
-		return fmt.Errorf("alsa open %s: %s", alsaDevice(), C.GoString(C.wa_alsa_error(C.long(openErr))))
+	pcm, err := openALSAPCM(rate, channels)
+	if err != nil {
+		return err
 	}
 	alsaPCMmu.Lock()
 	alsaCurrentPCM = pcm
