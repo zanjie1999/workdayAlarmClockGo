@@ -306,7 +306,7 @@ static void wa_alsa_close(wa_alsa_pcm *ctx, int drain) {
 	free(ctx);
 }
 
-static snd_mixer_elem_t *wa_alsa_find_mixer_elem(snd_mixer_t *mixer) {
+static snd_mixer_elem_t *wa_alsa_find_named_mixer_elem(snd_mixer_t *mixer) {
 	static const char *preferred[] = {
 		"Master Playback Volume",
 		"PCM Playback Volume",
@@ -327,6 +327,16 @@ static snd_mixer_elem_t *wa_alsa_find_mixer_elem(snd_mixer_t *mixer) {
 			}
 		}
 	}
+	return NULL;
+}
+
+// 只有在所有 ctl 设备里都找不到常见名字时才退回“第一个能改音量的控件”，
+// 免得在 pulse 这种设备上误改 hw:0 的 PCM_TOTAL_* 之类无关控件。
+static snd_mixer_elem_t *wa_alsa_find_mixer_elem(snd_mixer_t *mixer) {
+	snd_mixer_elem_t *elem = wa_alsa_find_named_mixer_elem(mixer);
+	if (elem != NULL) {
+		return elem;
+	}
 	for (elem = snd_mixer_first_elem(mixer); elem != NULL; elem = snd_mixer_elem_next(elem)) {
 		if (snd_mixer_selem_is_active(elem) && snd_mixer_selem_has_playback_volume(elem)) {
 			return elem;
@@ -335,41 +345,59 @@ static snd_mixer_elem_t *wa_alsa_find_mixer_elem(snd_mixer_t *mixer) {
 	return NULL;
 }
 
-static int wa_alsa_open_mixer(snd_mixer_t **out) {
-	snd_mixer_t *mixer = NULL;
-	int err = snd_mixer_open(&mixer, 0);
-	if (err < 0) {
-		return err;
-	}
-	int card = -1;
-	err = snd_card_next(&card);
-	if (err < 0 || card < 0) {
-		snd_mixer_close(mixer);
-		return err < 0 ? err : -ENODEV;
-	}
+// 音量ctl要和播放用的设备一致：播放走 pulse 时，音量在 pulse 的 Master 上，
+// hw:0 里根本没有 Master。先试播放设备，再试 default，最后才是 hw:<card>。
+static int wa_alsa_open_mixer(snd_mixer_t **out, const char *device) {
+	const char *candidates[3];
+	int count = 0;
 	char card_name[32];
-	snprintf(card_name, sizeof(card_name), "hw:%d", card);
-	err = snd_mixer_attach(mixer, card_name);
-	if (err < 0) {
-		err = snd_mixer_attach(mixer, "default");
+	int card = -1;
+
+	if (device != NULL && device[0] != '\0') {
+		candidates[count++] = device;
 	}
-	if (err >= 0) {
-		err = snd_mixer_selem_register(mixer, NULL, NULL);
+	candidates[count++] = "default";
+	if (snd_card_next(&card) >= 0 && card >= 0) {
+		snprintf(card_name, sizeof(card_name), "hw:%d", card);
+		candidates[count++] = card_name;
 	}
-	if (err >= 0) {
-		err = snd_mixer_load(mixer);
+
+	snd_mixer_t *fallback_mixer = NULL;
+	int i;
+	for (i = 0; i < count; i++) {
+		snd_mixer_t *mixer = NULL;
+		if (snd_mixer_open(&mixer, 0) < 0) {
+			continue;
+		}
+		if (snd_mixer_attach(mixer, candidates[i]) < 0 ||
+		    snd_mixer_selem_register(mixer, NULL, NULL) < 0 ||
+		    snd_mixer_load(mixer) < 0) {
+			snd_mixer_close(mixer);
+			continue;
+		}
+		if (wa_alsa_find_named_mixer_elem(mixer) != NULL) {
+			if (fallback_mixer != NULL) {
+				snd_mixer_close(fallback_mixer);
+			}
+			*out = mixer;
+			return 0;
+		}
+		if (fallback_mixer == NULL) {
+			fallback_mixer = mixer;
+		} else {
+			snd_mixer_close(mixer);
+		}
 	}
-	if (err < 0) {
-		snd_mixer_close(mixer);
-		return err;
+	if (fallback_mixer != NULL) {
+		*out = fallback_mixer;
+		return 0;
 	}
-	*out = mixer;
-	return 0;
+	return -ENODEV;
 }
 
-static int wa_alsa_mixer_set(long percent) {
+static int wa_alsa_mixer_set(const char *device, long percent) {
 	snd_mixer_t *mixer = NULL;
-	int err = wa_alsa_open_mixer(&mixer);
+	int err = wa_alsa_open_mixer(&mixer, device);
 	if (err < 0) {
 		return err;
 	}
@@ -389,9 +417,9 @@ static int wa_alsa_mixer_set(long percent) {
 	return err;
 }
 
-static int wa_alsa_mixer_change(long delta) {
+static int wa_alsa_mixer_change(const char *device, long delta) {
 	snd_mixer_t *mixer = NULL;
-	int err = wa_alsa_open_mixer(&mixer);
+	int err = wa_alsa_open_mixer(&mixer, device);
 	if (err < 0) {
 		return err;
 	}
@@ -754,7 +782,9 @@ func alsaSetVolume(value string) error {
 	if err != nil {
 		return err
 	}
-	if mixerErr := C.wa_alsa_mixer_set(C.long(volume * 100)); mixerErr < 0 {
+	device := C.CString(alsaDevice())
+	defer C.free(unsafe.Pointer(device))
+	if mixerErr := C.wa_alsa_mixer_set(device, C.long(volume*100)); mixerErr < 0 {
 		return fmt.Errorf("alsa mixer set: %s", C.GoString(C.wa_alsa_error(C.long(mixerErr))))
 	}
 	return nil
@@ -776,7 +806,9 @@ func alsaChangeVolume(value string) error {
 	if err != nil {
 		return fmt.Errorf("invalid ALSA volume %q: %w", value, err)
 	}
-	if mixerErr := C.wa_alsa_mixer_change(C.long(delta * amount)); mixerErr < 0 {
+	device := C.CString(alsaDevice())
+	defer C.free(unsafe.Pointer(device))
+	if mixerErr := C.wa_alsa_mixer_change(device, C.long(delta*amount)); mixerErr < 0 {
 		return fmt.Errorf("alsa mixer change: %s", C.GoString(C.wa_alsa_error(C.long(mixerErr))))
 	}
 	return nil
