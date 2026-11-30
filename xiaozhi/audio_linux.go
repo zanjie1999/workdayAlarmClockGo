@@ -185,8 +185,8 @@ func (p *alsaPCM) close() {
 	p.handle = nil
 }
 
-// playbackSink TTS 播放。单独一个 goroutine 写声卡，避免把会话线程堵住。
-type playbackSink struct {
+// alsaSink TTS 播放。单独一个 goroutine 写声卡，避免把会话线程堵住。
+type alsaSink struct {
 	device string
 	log    func(string)
 
@@ -200,13 +200,25 @@ type playbackSink struct {
 	done     chan struct{}
 }
 
-func defaultAudioBackend() string { return "alsa" }
+// init 把内置 ALSA 的两个构造函数挂给后端选择：只有 cgo+alsa 构建有这份实现。
+func init() {
+	alsaSinkFactory = func(device string, logf func(string)) playbackSink {
+		return newALSASink(device, logf)
+	}
+	alsaCaptureFactory = func(device string, logf func(string)) (captureSource, error) {
+		c, err := openALSACapture(device, logf)
+		if err != nil {
+			return nil, err
+		}
+		return c, nil
+	}
+}
 
-func newPlaybackSink(device string, log func(string)) *playbackSink {
+func newALSASink(device string, log func(string)) *alsaSink {
 	if log == nil {
 		log = func(string) {}
 	}
-	s := &playbackSink{
+	s := &alsaSink{
 		device: device,
 		log:    log,
 		ch:     make(chan []int16, 64),
@@ -218,7 +230,7 @@ func newPlaybackSink(device string, log func(string)) *playbackSink {
 }
 
 // Play 入队。队列满了丢最老的，宁可漏一句也不要卡住会话线程。
-func (s *playbackSink) Play(pcm []int16, rate int) error {
+func (s *alsaSink) Play(pcm []int16, rate int) error {
 	if len(pcm) == 0 {
 		return nil
 	}
@@ -243,7 +255,7 @@ func (s *playbackSink) Play(pcm []int16, rate int) error {
 	}
 }
 
-func (s *playbackSink) loop() {
+func (s *alsaSink) loop() {
 	defer close(s.done)
 	for {
 		select {
@@ -283,7 +295,7 @@ func (s *playbackSink) loop() {
 }
 
 // Flush 丢掉还没播的内容。
-func (s *playbackSink) Flush() {
+func (s *alsaSink) Flush() {
 	for {
 		select {
 		case <-s.ch:
@@ -294,9 +306,9 @@ func (s *playbackSink) Flush() {
 }
 
 // Pending 队列里还有多少包没播。
-func (s *playbackSink) Pending() int { return len(s.ch) }
+func (s *alsaSink) Pending() int { return len(s.ch) }
 
-func (s *playbackSink) Close() {
+func (s *alsaSink) Close() {
 	s.stopOnce.Do(func() { close(s.stop) })
 	<-s.done
 	s.mu.Lock()
@@ -305,8 +317,8 @@ func (s *playbackSink) Close() {
 	s.mu.Unlock()
 }
 
-// captureSource 麦克风采集。把硬件给的多声道数据混成单声道，再切成一帧帧交给上层。
-type captureSource struct {
+// alsaCapture 麦克风采集。把硬件给的多声道数据混成单声道，再切成一帧帧交给上层。
+type alsaCapture struct {
 	device  string
 	backend string
 	ch      int
@@ -319,8 +331,8 @@ type captureSource struct {
 	done     chan struct{}
 }
 
-// openCapture 直接按单声道打开采集设备；多声道设备也可以提供单声道录音。
-func openCapture(device string, log func(string)) (*captureSource, error) {
+// openALSACapture 直接按单声道打开采集设备；多声道设备也可以提供单声道录音。
+func openALSACapture(device string, log func(string)) (*alsaCapture, error) {
 	if log == nil {
 		log = func(string) {}
 	}
@@ -329,7 +341,7 @@ func openCapture(device string, log func(string)) (*captureSource, error) {
 		return nil, err
 	}
 	log(fmt.Sprintf("麦克风已打开：%s %d 声道 %d Hz", device, pcm.ch, pcm.rate))
-	return &captureSource{
+	return &alsaCapture{
 		device:  device,
 		backend: "alsa",
 		ch:      pcm.ch,
@@ -342,7 +354,7 @@ func openCapture(device string, log func(string)) (*captureSource, error) {
 }
 
 // start 起读取线程：硬件数据 → 混单声道 → 按 FrameSamples 切帧回调。
-func (c *captureSource) start(onFrame func([]int16)) {
+func (c *alsaCapture) start(onFrame func([]int16)) {
 	go func() {
 		defer close(c.done)
 		// 一次读 20ms 的量，多读一点减少系统调用
@@ -383,8 +395,12 @@ func (c *captureSource) start(onFrame func([]int16)) {
 	}()
 }
 
-func (c *captureSource) close() {
+func (c *alsaCapture) close() {
 	c.stopOnce.Do(func() { close(c.stop) })
 	<-c.done
 	c.pcm.close()
 }
+
+func (c *alsaCapture) Backend() string { return c.backend }
+
+func (c *alsaCapture) Channels() int { return c.ch }

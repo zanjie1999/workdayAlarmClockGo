@@ -108,10 +108,8 @@ func Start(opts Options) error {
 	mu.Unlock()
 
 	update(func(st *Status) {
-		*st = Status{State: "connecting", Running: true, UpdatedAt: time.Now().Unix()}
+		*st = Status{State: "idle", Running: true, UpdatedAt: time.Now().Unix()}
 	})
-	// 拉起来这一下离解析 OTA 还有几秒，先把"连接中"刷出去
-	echoState("connecting")
 
 	go func() {
 		defer func() {
@@ -221,7 +219,7 @@ func Stop() {
 // 开了语音唤醒：常驻等唤醒，命中才开始连（和 Android 的待机监听一致）；
 // 若启用播放时关闭唤醒，则音乐播放期间暂停四麦服务。
 // 一轮说完回到等待，不自动重连。
-// 没开唤醒（或这台机器没有唤醒引擎）：拉起后直接连，出错按退避重试。
+// 没开唤醒、或这台机器没有唤醒引擎：什么都不做，等手动触发（/ai、按键、页面）。
 func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt chan struct{}) {
 	logf := func(s string) { log.Println("小智：", s) }
 	// 不管因为什么退出（停止、出错、正常收场），都把自己拉起来的四麦前端收掉，
@@ -248,11 +246,8 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt ch
 				logf("语音唤醒监听已启动，等待「小度小度」")
 			}
 		} else {
-			logf("这台设备没有唤醒引擎，改为直接连接")
+			logf("这台设备没有唤醒引擎，语音唤醒不启动")
 		}
-	}
-	if !waitWake {
-		signalTrigger(ctx, trig)
 	}
 
 	// OTA 下发的连接配置缓存在进程内：和 Android 一样，配对/绑定之后
@@ -264,16 +259,11 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt ch
 			return
 		}
 
-		// 待机：等唤醒或手动触发
-		if waitWake {
-			select {
-			case <-ctx.Done():
-				return
-			case <-trig:
-			}
-			if ctx.Err() != nil {
-				return
-			}
+		// 待机：等唤醒或手动触发。启动时不自己开一轮，没勾唤醒/没引擎也等在这。
+		select {
+		case <-ctx.Done():
+			return
+		case <-trig:
 		}
 
 		var endpoint core.Endpoint
@@ -613,8 +603,8 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 
 // audioIO 把采集和播放拼成 core.AudioIO。
 type audioIO struct {
-	sink     *playbackSink
-	src      *captureSource
+	sink     playbackSink
+	src      captureSource
 	deviceIn string
 	srcMu    sync.Mutex
 	backend  string
@@ -667,7 +657,7 @@ func (a *audioIO) StartCapture(onFrame func([]int16)) error {
 		return err
 	}
 	a.src = src
-	a.backend = fmt.Sprintf("%s(%dch)", src.backend, src.ch)
+	a.backend = fmt.Sprintf("%s(%dch)", src.Backend(), src.Channels())
 	src.start(onFrame)
 	return nil
 }
