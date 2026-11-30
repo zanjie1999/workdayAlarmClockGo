@@ -139,6 +139,12 @@ func Prev() string {
 // 下一首
 func Next() string {
 	for {
+		if StopUnix != 0 && StopUnix <= time.Now().Unix() {
+			StopUnix = 0
+			log.Println("定时停止")
+			Stop()
+			return "定时停止"
+		}
 		if LoopMode && NowUrl != "" {
 			PlayUrl(NowUrl)
 			return NowUrl
@@ -147,12 +153,6 @@ func Next() string {
 			// 保存闹钟放过的记录
 			log.Println("闹钟记录", NowId)
 			conf.Cfg.NePlayed = append(conf.Cfg.NePlayed, NowId)
-		}
-		if StopUnix != 0 && StopUnix < time.Now().Unix() {
-			StopUnix = 0
-			log.Println("定时停止")
-			Stop()
-			return "定时停止"
 		}
 		if len(PlayList) > 0 {
 			now := PlayList[0]
