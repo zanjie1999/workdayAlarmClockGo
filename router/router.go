@@ -352,6 +352,7 @@ func Init(urlPrefix string) *gin.Engine {
 		}
 		loopMode := c.Query("loopMode") != ""
 		player.LoopMode = loopMode
+		player.ClearFM()
 		player.PlayUrl(url)
 		s := "<h2>播放" + url + "</h2>"
 		if loopMode {

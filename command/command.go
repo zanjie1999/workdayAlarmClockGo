@@ -252,6 +252,7 @@ func Run(cmd string) string {
 
 	switch {
 	case strings.HasPrefix(cmd, "play "):
+		player.ClearFM()
 		player.PlayUrl(cmd[5:])
 		return "开始播放链接"
 	case strings.HasPrefix(cmd, "vol "):

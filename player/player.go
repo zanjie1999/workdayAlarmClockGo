@@ -47,6 +47,9 @@ var (
 	PrevId        = ""
 	NowPlaying    = ""
 	LoopMode      = false
+	// 私人FM：当前是不是无限续播，以及闹钟场景下取不到下一批时要不要放兜底曲目
+	isFMPlaylist    = false
+	fmAlarmFallback = false
 	// 开始播放和定时结束时间
 	StartUnix int64 = 0
 	StopUnix  int64 = 0
@@ -79,6 +82,34 @@ func echoSong(id string, fallback string) {
 		return
 	}
 	app.Send("ECHO " + NowPlaying)
+}
+
+// clearFM 清掉私人FM续播状态，切到普通播放时一定要调用
+func clearFM() {
+	isFMPlaylist = false
+	fmAlarmFallback = false
+}
+
+// ClearFM 供外部直接播放URL等入口清状态用
+func ClearFM() { clearFM() }
+
+// loadFMBatch 私人FM放完一批再取一批，追加到当前列表尾部，不打断正在播的歌
+func loadFMBatch() bool {
+	ids, names, err := nemusic.FMPlayList()
+	if err != nil {
+		log.Println("获取私人FM下一批失败", err)
+		return false
+	}
+	if len(ids) == 0 {
+		log.Println("私人FM下一批为空")
+		return false
+	}
+	PlayList = append(PlayList, ids...)
+	// 名字列表和 id 列表对不齐就整批不填，后面按老文案回退
+	if len(names) == len(ids) && len(PlayNames) == len(PlayList)-len(ids) {
+		PlayNames = append(PlayNames, names...)
+	}
+	return true
 }
 
 // 上一首 或一键者播放指定歌单
@@ -148,6 +179,17 @@ func Next() string {
 		if LoopMode && NowUrl != "" {
 			PlayUrl(NowUrl)
 			return NowUrl
+		}
+		// 私人FM这一批都取出来播了，再取下一批；取不到就按普通列表结束/兜底
+		if isFMPlaylist && len(PlayList) == 0 {
+			if !loadFMBatch() {
+				if IsAlarm && fmAlarmFallback {
+					LoopMode = true
+					PlayList = append(PlayList, "http://127.0.0.1"+conf.Port+"/music.mp3")
+					fmAlarmFallback = false
+				}
+				clearFM()
+			}
 		}
 		if IsAlarm && NowId != "" {
 			// 保存闹钟放过的记录
@@ -238,6 +280,7 @@ func PlayNePlaylist(id string, random bool) string {
 	PrevRdmFlag = true
 	LoopMode = false
 	PlayListId = id
+	isFMPlaylist = nemusic.IsFMID(id)
 	ids, names, name, _ := nemusic.PlayList(id)
 	if random {
 		// 打乱歌单，名字列表和 id 列表在同一个 swap 里同步换位，保证同下标对应
@@ -257,6 +300,10 @@ func PlayNePlaylist(id string, random bool) string {
 	}
 	PlayList = ids
 	PlayNames = names
+	if isFMPlaylist && len(ids) == 0 {
+		// 第一批都没拿到就别续播了，走原来的停止/兜底
+		clearFM()
+	}
 	Next()
 	return name
 }
@@ -266,6 +313,7 @@ func PlayNeMusicList(ids []string, id string, random bool) {
 	// 在播放任意歌单后，按上一首来随机
 	PrevRdmFlag = true
 	LoopMode = false
+	clearFM()
 	PlayListId = id
 	if random {
 		// 打乱歌单，这里没有对应歌名，清空名字列表交给单独查
@@ -284,6 +332,7 @@ func PlayNeMusic(id string, loopMode bool) {
 	// 在播放任意歌单后，按上一首来随机
 	PrevRdmFlag = true
 	LoopMode = loopMode
+	clearFM()
 	if conf.AppProto() {
 		app.Send("SONGID " + id)
 	}
@@ -336,6 +385,7 @@ func Stop() {
 	app.Send("ECHO 工作咩闹钟")
 	NowPlaying = ""
 	LoopMode = false
+	clearFM()
 	PrevRdmFlag = false
 	PrevId = NowId
 	PrevUrl = NowUrl
@@ -549,17 +599,22 @@ func PlayAlarm() {
 	// 预下载天气信息
 	go DownWeather()
 	PlayList = []string{}
+	isFM := nemusic.IsFMID(conf.Cfg.NePlayListId)
+	isFMPlaylist = isFM
+	fmAlarmFallback = isFM
 	if strings.HasPrefix(conf.Cfg.NePlayListId, "http") {
 		log.Println("闹钟歌单配置的是URL，播放", conf.Cfg.NePlayListId)
+		clearFM()
 		PlayUrl(conf.Cfg.NePlayListId)
 		return
 	}
-	ids, _, _, isCache := nemusic.PlayList(conf.Cfg.NePlayListId)
+	ids, fmNames, _, isCache := nemusic.PlayList(conf.Cfg.NePlayListId)
 	// 定时停止闹钟
 	StopUnix = time.Now().Unix() + int64(conf.Cfg.AlarmTime*60)
 	if len(ids) == 0 {
 		// 兜底
 		log.Println("获取不到歌单，播放默认歌曲")
+		clearFM()
 		LoopMode = true
 		PlayUrl("http://127.0.0.1" + conf.Port + "/music.mp3")
 		return
@@ -575,29 +630,50 @@ func PlayAlarm() {
 				return
 			}
 		}
-		// 放完一次了 重置
-		if len(conf.Cfg.NePlayed)+1 >= len(ids) {
-			log.Println("闹钟歌单，共", len(ids), "，重置已播放")
-			conf.Cfg.NePlayed = []string{}
-		} else {
-			log.Println("闹钟歌单，共", len(ids), "，已播放", len(conf.Cfg.NePlayed))
-			ids = filterList(ids, conf.Cfg.NePlayed)
-			if len(ids) == 0 {
-				log.Println("虽然不知道为什么但是为空了，播放默认歌曲")
+		// 私人FM是无限列表，不会放完，跳过去重/重置，只管记录已播放
+		if !isFM {
+			// 放完一次了 重置
+			if len(conf.Cfg.NePlayed)+1 >= len(ids) {
+				log.Println("闹钟歌单，共", len(ids), "，重置已播放")
 				conf.Cfg.NePlayed = []string{}
-				LoopMode = true
-				PlayUrl("http://127.0.0.1" + conf.Port + "/music.mp3")
-				return
+			} else {
+				log.Println("闹钟歌单，共", len(ids), "，已播放", len(conf.Cfg.NePlayed))
+				ids = filterList(ids, conf.Cfg.NePlayed)
+				if len(ids) == 0 {
+					log.Println("虽然不知道为什么但是为空了，播放默认歌曲")
+					conf.Cfg.NePlayed = []string{}
+					clearFM()
+					LoopMode = true
+					PlayUrl("http://127.0.0.1" + conf.Port + "/music.mp3")
+					return
+				}
 			}
 		}
 		rand.Seed(time.Now().UnixNano())
-		rand.Shuffle(len(ids), func(i, j int) {
-			ids[i], ids[j] = ids[j], ids[i]
-		})
-		// 万一歌单里的歌曲都放不了呢
-		PlayList = append(ids, "http://127.0.0.1"+conf.Port+"/music.mp3")
-		// 闹钟场景有筛选和随机，名字列表对不上，清空交给回退文案
-		PlayNames = nil
+		if isFM && len(fmNames) == len(ids) {
+			rand.Shuffle(len(ids), func(i, j int) {
+				ids[i], ids[j] = ids[j], ids[i]
+				fmNames[i], fmNames[j] = fmNames[j], fmNames[i]
+			})
+		} else {
+			rand.Shuffle(len(ids), func(i, j int) {
+				ids[i], ids[j] = ids[j], ids[i]
+			})
+		}
+		// 万一歌单里的歌曲都放不了呢。FM 的兜底留到下一批取不到时再放，
+		// 否则会插在两批中间。
+		if isFM {
+			PlayList = append([]string(nil), ids...)
+		} else {
+			PlayList = append(ids, "http://127.0.0.1"+conf.Port+"/music.mp3")
+		}
+		// 普通闹钟歌单有筛选和随机，名字列表对不上，清空交给回退文案；
+		// FM 的名字是接口自带的，跟着一起打乱就能直接显示
+		if isFM {
+			PlayNames = fmNames
+		} else {
+			PlayNames = nil
+		}
 		if len(PlayList) == 0 {
 			// 你该不是在拿咩咩寻开心吧
 			log.Println("这歌单没一首能放的！你该不是在拿咩咩寻开心吧！")

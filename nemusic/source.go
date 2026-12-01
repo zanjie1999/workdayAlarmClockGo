@@ -38,6 +38,12 @@ type SongNamer interface {
 	SongName(id string) (string, error)
 }
 
+// FMProvider 可选能力：支持私人FM的来源实现它。
+// 私人FM不是固定歌单，一次只返回一批，播放端放完再取下一批。
+type FMProvider interface {
+	FMPlayList() (ids []string, names []string, err error)
+}
+
 // sources 注册表，新增平台在这里加一行即可
 var sources = map[string]Source{
 	conf.MusicApiNetease: neteaseSource{},

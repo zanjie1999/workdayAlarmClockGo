@@ -1,5 +1,5 @@
 /*
- * 网易云音乐 weapi 播放地址解析
+ * 网易云音乐接口：播放地址走 weapi，私人FM走 eapi
  * weapi 的 params 需要 AES 两次加密，encSecKey 用 RSA 加密随机密钥
  * zyyme 20261103
  */
@@ -9,8 +9,10 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/md5"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -18,8 +20,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"workdayAlarmClock/conf"
 
 	"github.com/zanjie1999/httpme"
@@ -36,6 +40,19 @@ const (
 	wyyKeyChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	// 获取播放地址的接口
 	wyySongApi = "https://music.163.com/weapi/song/enhance/player/url/v1"
+	// 私人FM走客户端的eapi链路，带PC客户端标识时一次返回3首
+	wyyFMApi           = "https://interface.music.163.com/eapi/v1/radio/get"
+	wyyFMPath          = "/api/v1/radio/get"
+	wyyClientCookieExt = "; os=pc; appver=8.9.75"
+	// 登录态刷新接口
+	wyyRefreshApi  = "https://interface.music.163.com/eapi/login/token/refresh"
+	wyyRefreshPath = "/api/login/token/refresh"
+	// eapi 固定密钥、分隔符和摘要前后缀
+	wyyEAPIKey    = "e82ckenh8dichen8"
+	wyyEAPISep    = "-36cd479b6b5-"
+	wyyEAPIPrefix = "nobody"
+	wyyEAPIInfix  = "use"
+	wyyEAPISuffix = "md5forencrypt"
 )
 
 // RSA 模数只解析一次
@@ -124,6 +141,172 @@ func wyySongURL(req *httpme.Request, id string, level string) (string, error) {
 		return "", fmt.Errorf("没有拿到播放地址，可能需要VIP或没有版权")
 	}
 	return *item.URL, nil
+}
+
+// eapi 签名：MD5摘要 + AES-128-ECB，结果是大写十六进制
+func eapiSign(path, body string) (string, error) {
+	digest := md5.Sum([]byte(wyyEAPIPrefix + path + wyyEAPIInfix + body + wyyEAPISuffix))
+	plain := path + wyyEAPISep + body + wyyEAPISep + hex.EncodeToString(digest[:])
+	block, err := aes.NewCipher([]byte(wyyEAPIKey))
+	if err != nil {
+		return "", err
+	}
+	data := pkcs7Pad([]byte(plain), block.BlockSize())
+	out := make([]byte, len(data))
+	for i := 0; i < len(data); i += block.BlockSize() {
+		block.Encrypt(out[i:i+block.BlockSize()], data[i:i+block.BlockSize()])
+	}
+	return strings.ToUpper(hex.EncodeToString(out)), nil
+}
+
+// 私人FM：走客户端eapi链路，接口自带歌名，一次返回几首就放几首
+func wyyFMPlayList() ([]string, []string, error) {
+	params, err := eapiSign(wyyFMPath, "{}")
+	if err != nil {
+		return nil, nil, fmt.Errorf("加密私人FM请求参数失败: %w", err)
+	}
+	req := httpme.Httpme()
+	req.SetTimeout(5)
+	defer req.Close()
+	headers := httpme.Header{
+		"Content-Type": "application/x-www-form-urlencoded",
+		"Referer":      "https://music.163.com/",
+		"User-Agent":   "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+		"Cookie":       conf.Cfg.Cookie + wyyClientCookieExt,
+	}
+	resp, err := req.Post(wyyFMApi, httpme.Datas{"params": params}, headers)
+	if err != nil {
+		return nil, nil, fmt.Errorf("请求私人FM出错: %w", err)
+	}
+	var j wyyFMResponse
+	if err := resp.Json(&j); err != nil {
+		text := resp.Text()
+		if len(text) > 200 {
+			text = text[:200]
+		}
+		return nil, nil, fmt.Errorf("私人FM返回解析失败: %v, 内容: %s", err, text)
+	}
+	if j.Code != 200 {
+		return nil, nil, fmt.Errorf("私人FM接口返回异常: %d", j.Code)
+	}
+	if len(j.Data) == 0 {
+		return nil, nil, fmt.Errorf("私人FM接口没有返回歌曲")
+	}
+	ids := make([]string, 0, len(j.Data))
+	names := make([]string, 0, len(j.Data))
+	for _, item := range j.Data {
+		if item.ID <= 0 {
+			continue
+		}
+		ids = append(ids, strconv.FormatInt(int64(item.ID), 10))
+		names = append(names, item.Name)
+	}
+	if len(ids) == 0 {
+		return nil, nil, fmt.Errorf("私人FM接口返回的歌曲 id 无效")
+	}
+	return ids, names, nil
+}
+
+// RefreshCookie 调 eapi 刷新网易云登录态，成功后合并 Cookie 并写回配置。
+// 失败时不改现有 Cookie，只返回错误给调用方记日志。
+func RefreshCookie() error {
+	original := strings.TrimSpace(conf.Cfg.Cookie)
+	if original == "" {
+		return fmt.Errorf("没有可刷新的Cookie")
+	}
+	params, err := eapiSign(wyyRefreshPath, "{}")
+	if err != nil {
+		return fmt.Errorf("加密刷新请求失败: %w", err)
+	}
+	form := url.Values{"params": []string{params}}.Encode()
+	req, err := http.NewRequest(http.MethodPost, wyyRefreshApi, strings.NewReader(form))
+	if err != nil {
+		return fmt.Errorf("构造刷新请求失败: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Referer", "https://music.163.com/")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+	req.Header.Set("Cookie", original+wyyClientCookieExt)
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("请求刷新接口出错: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("刷新接口状态异常: %s", resp.Status)
+	}
+	var j struct {
+		Code    int    `json:"code"`
+		BizCode string `json:"bizCode"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&j); err != nil {
+		return fmt.Errorf("解析刷新返回失败: %w", err)
+	}
+	if j.Code != 200 {
+		return fmt.Errorf("刷新接口返回异常: %d", j.Code)
+	}
+	updates := make(map[string]string)
+	for _, c := range resp.Cookies() {
+		if c.Value == "" || c.MaxAge < 0 {
+			continue
+		}
+		updates[c.Name] = c.Value
+	}
+	if len(updates) == 0 {
+		return fmt.Errorf("刷新接口没有返回可用Cookie")
+	}
+	merged := mergeCookie(original, updates)
+	if merged == original {
+		log.Println("Cookie刷新成功，内容未变化")
+		return nil
+	}
+	conf.Cfg.Cookie = merged
+	conf.Save()
+	log.Println("Cookie刷新成功，已写回配置")
+	return nil
+}
+
+// mergeCookie 用新Cookie覆盖同名项，保留原Cookie里没被刷新的项
+func mergeCookie(original string, updates map[string]string) string {
+	seen := make(map[string]bool, len(updates))
+	parts := make([]string, 0, len(updates)+8)
+	for _, part := range strings.Split(original, ";") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, _, ok := strings.Cut(part, "=")
+		name = strings.TrimSpace(name)
+		if !ok || name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		if value, exists := updates[name]; exists {
+			parts = append(parts, name+"="+value)
+		} else {
+			parts = append(parts, part)
+		}
+	}
+	newNames := make([]string, 0, len(updates))
+	for name := range updates {
+		if !seen[name] {
+			newNames = append(newNames, name)
+		}
+	}
+	sort.Strings(newNames)
+	for _, name := range newNames {
+		parts = append(parts, name+"="+updates[name])
+	}
+	return strings.Join(parts, "; ")
+}
+
+type wyyFMResponse struct {
+	Code int `json:"code"`
+	Data []struct {
+		ID   flexInt64 `json:"id"`
+		Name string    `json:"name"`
+	} `json:"data"`
 }
 
 // 接口必须带 encodeType，不带会返回400参数错误
@@ -234,6 +417,11 @@ type neteaseSource struct{}
 
 // CachePrefix 网易云沿用原来的 <id>.mp3，不带前缀
 func (neteaseSource) CachePrefix() string { return "" }
+
+// FMPlayList 私人FM，一次取接口返回的这一批
+func (neteaseSource) FMPlayList() ([]string, []string, error) {
+	return wyyFMPlayList()
+}
 
 func (neteaseSource) MusicURL(id, quality string) (string, error) {
 	return wyySongURL(httpme.Httpme(), id, quality)

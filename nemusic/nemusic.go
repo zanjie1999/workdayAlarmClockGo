@@ -18,8 +18,34 @@ import (
 	"workdayAlarmClock/conf"
 )
 
+// fmPlaylistID 歌单 id 填这个值就播私人FM，不是固定列表所以不写 .list 缓存
+const fmPlaylistID = "fm"
+
+// IsFMID 判断歌单 id 是不是私人FM（大小写和首尾空格不敏感）
+func IsFMID(id string) bool {
+	return strings.EqualFold(strings.TrimSpace(id), fmPlaylistID)
+}
+
+// FMPlayList 从当前音乐来源取一批私人FM歌曲，带接口返回的歌名。
+func FMPlayList() ([]string, []string, error) {
+	provider, ok := Current().(FMProvider)
+	if !ok {
+		return nil, nil, fmt.Errorf("当前音乐来源不支持私人FM")
+	}
+	return provider.FMPlayList()
+}
+
 // 歌单列表
 func PlayList(id string) ([]string, []string, string, bool) {
+	// 私人FM是无限列表，每次只取一批，不能走普通歌单缓存
+	if IsFMID(id) {
+		ids, names, err := FMPlayList()
+		if err != nil {
+			log.Println("获取私人FM失败", err)
+			return []string{}, nil, "无法播放", false
+		}
+		return ids, names, "私人FM", false
+	}
 	// 填的是路径就当本地歌单，不请求接口也不写 .list 缓存，各平台通用
 	if isLocalPath(id) {
 		return LocalPlayList(id)

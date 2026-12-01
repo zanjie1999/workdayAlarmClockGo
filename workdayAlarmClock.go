@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "55.0"
+	VERSION  = "56.0"
 	lasthhmm = ""
 )
 
@@ -61,15 +61,23 @@ func timeJob() {
 	}
 	lasthhmm = hhmm
 
-	// LVGL定时获取天气 1小时一次，Android亮屏时自己会请求，不走这里
-	if conf.WorkDayApiErr || (conf.IsLvgl && hhmm[2:] == "00") {
-		weather.GetWeather("")
-	}
 	// 如出错则每分钟重试 比如刚开机时间是1970-01-01或是压根没网
-	if conf.WorkDayApiErr || hhmm == "0000" {
+	if conf.WorkDayApiErr {
 		conf.WorkDayApi()
+		if !conf.WorkDayApiErr {
+			weather.GetWeather("")
+			nemusic.RefreshCookie()
+			go checkUpdate()
+		}
 	}
-	if !conf.IsApp && hhmm == conf.Cfg.WeatherUpdate {
+	if hhmm == "0000" {
+		conf.WorkDayApi()
+		if !conf.WorkDayApiErr {
+			nemusic.RefreshCookie()
+		}
+	}
+	// LVGL定时获取天气 1小时一次，Android亮屏时自己会请求，不走这里
+	if !conf.WorkDayApiErr && (conf.IsLvgl && hhmm[2:] == "00") || hhmm == conf.Cfg.WeatherUpdate {
 		weather.GetWeather("")
 	}
 	if hhmm == "2233" {
@@ -404,6 +412,7 @@ func main() {
 	player.StartReporter()
 	timeJob()
 	go checkUpdate()
+	go nemusic.RefreshCookie()
 	run := router.Init("/")
 	port := conf.Cfg.Port
 	ip, _ := app.GetLocalIP()
