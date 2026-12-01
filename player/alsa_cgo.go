@@ -142,7 +142,7 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 	snd_pcm_sw_params_alloca(&sw);
 	WA_TRY("sw_current", snd_pcm_sw_params_current(pcm, sw));
 	WA_TRY("sw_avail_min", snd_pcm_sw_params_set_avail_min(pcm, sw, period_size));
-	WA_TRY("sw_start", snd_pcm_sw_params_set_start_threshold(pcm, sw, buffer_size * 3 / 4));
+	WA_TRY("sw_start", snd_pcm_sw_params_set_start_threshold(pcm, sw, buffer_size));
 	WA_TRY("sw_stop", snd_pcm_sw_params_set_stop_threshold(pcm, sw, buffer_size));
 	WA_TRY("sw_params", snd_pcm_sw_params(pcm, sw));
 
@@ -454,9 +454,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -630,7 +632,11 @@ func alsaPlayPCMStream(r io.Reader, rate, channels int, remoteAddr string) error
 	alsaPCMmu.Unlock()
 
 	completed := false
+	var writer *alsaWriter
 	defer func() {
+		if writer != nil {
+			writer.close()
+		}
 		alsaPCMmu.Lock()
 		if alsaCurrentPCM == pcm {
 			alsaCurrentPCM = nil
@@ -641,9 +647,7 @@ func alsaPlayPCMStream(r io.Reader, rate, channels int, remoteAddr string) error
 
 	frameBytes := channels * 2
 	// EQ 按当前流的采样率重算系数，并清掉上一条流残留的滤波状态。
-	// 实例每条流只取一次(GetEQ 走 sync.Once)，Process 仍然每块调用：
-	// 里面只是一次原子读加一个分支，比省掉的那次整块拷贝便宜得多，
-	// 而且这样播放中途打开均衡器能立刻生效。
+	// 写线程独占调用 Process，避免两条协程同时改滤波状态。
 	eq := GetEQ()
 	eq.SetSampleRate(rate)
 	ResetEQState()
@@ -661,16 +665,22 @@ func alsaPlayPCMStream(r io.Reader, rate, channels int, remoteAddr string) error
 	readBuffer := make([]byte, msBytes(rate, frameBytes, pcmReadChunkMs))
 	pending := make([]byte, 0, len(readBuffer)+frameBytes)
 	emptyReads := 0
+	// 写线程独占 snd_pcm_writei；128 块 ≈ 1.9 秒的 channel 吸收写入抖动，
+	// 满了就阻塞读循环形成背压，等价 aplay 管道写满时的行为。
+	writer = newALSAWriter(pcm, eq, frameBytes, rate, 128)
 	src := pcmSource{
 		socket: func() int64 { return unreadBytes(remoteAddr) },
-		sink:   func() int64 { return alsaQueuedBytes(pcm, frameBytes, rate) },
+		sink:   func() int64 { return writer.queuedBytes() },
 	}
 	log.Printf("alsa: 实时流 %dHz %d声道，声卡缓冲 %dms，目标排队 %dms",
 		rate, channels, queue.ms(bufferBytes), queue.ms(queue.target))
 	for {
 		n, skip, readErr := queue.step(r, readBuffer, src)
-		if count := int64(C.wa_alsa_xruns(pcm)); count > queue.xruns {
+		if count := writer.xruns.Load(); count > queue.xruns {
 			queue.xruns = count
+		}
+		if err, ok := writer.writeErr.Load().(error); ok {
+			return err
 		}
 		if n > 0 {
 			emptyReads = 0
@@ -690,10 +700,13 @@ func alsaPlayPCMStream(r io.Reader, rate, channels int, remoteAddr string) error
 		} else if n > 0 {
 			// 稳态下每块本身就是整帧，直接原地处理原地写，不再整块拷一遍。
 			// 只有上游把一帧劈开时，才把不足一帧的残渣攒到下一块一起送。
+			// 投递前必须拷一份：readBuffer 下一轮会被 r.Read 覆盖，
+			// 而写线程是异步消费这块数据的。
 			if len(pending) == 0 {
 				aligned := n / frameBytes * frameBytes
 				if aligned > 0 {
-					if err := alsaWritePCM(pcm, eq, readBuffer[:aligned], frameBytes); err != nil {
+					chunk := append([]byte(nil), readBuffer[:aligned]...)
+					if err := writer.write(chunk); err != nil {
 						return err
 					}
 					queue.writtenBytes += int64(aligned)
@@ -703,7 +716,8 @@ func alsaPlayPCMStream(r io.Reader, rate, channels int, remoteAddr string) error
 				pending = append(pending, readBuffer[:n]...)
 				aligned := len(pending) / frameBytes * frameBytes
 				if aligned > 0 {
-					if err := alsaWritePCM(pcm, eq, pending[:aligned], frameBytes); err != nil {
+					chunk := append([]byte(nil), pending[:aligned]...)
+					if err := writer.write(chunk); err != nil {
 						return err
 					}
 					queue.writtenBytes += int64(aligned)
@@ -751,6 +765,104 @@ func alsaQueuedBytes(pcm *C.wa_alsa_pcm, frameBytes, rate int) int64 {
 		return msBytes(rate, frameBytes, pcmSinkBufferMs)
 	}
 	return int64(delay) * int64(frameBytes)
+}
+
+// alsaWriter 把 snd_pcm_writei 关在独占的 OS 线程里。
+//
+// 内置 ALSA 直接打开 default 时，厂商 aeq 插件的 10 段 biquad 和 writei 的
+// 阻塞都跑在调用方线程上。在弱 CPU 的单核设备上，这会拖住读 socket 的循环，
+// 数据堆在内核接收缓冲，触发追赶和 xrun。这里用独立 goroutine + LockOSThread
+// 承担写入，读循环只管投递数据块，两者之间用有界 channel 传递，
+// 效果等同于 aplay 子进程的进程隔离。
+type alsaWriter struct {
+	pcm        *C.wa_alsa_pcm
+	eq         *EQ
+	frameBytes int
+	rate       int
+	in         chan []byte
+	stop       chan struct{}
+	done       chan struct{}
+
+	// 写线程采样、读线程只读，原子访问。
+	delayBytes atomic.Int64
+	pending    atomic.Int64 // 已投递到 channel、还没写进声卡的字节
+	xruns      atomic.Int64
+	writeErr   atomic.Value // error
+}
+
+func newALSAWriter(pcm *C.wa_alsa_pcm, eq *EQ, frameBytes, rate int, queueBlocks int) *alsaWriter {
+	w := &alsaWriter{
+		pcm:        pcm,
+		eq:         eq,
+		frameBytes: frameBytes,
+		rate:       rate,
+		in:         make(chan []byte, queueBlocks),
+		stop:       make(chan struct{}),
+		done:       make(chan struct{}),
+	}
+	// 还没写过时按"缓冲满"估，避免第一块之前 delay=0 让 fix() 的 target 过低。
+	w.delayBytes.Store(msBytes(rate, frameBytes, pcmSinkBufferMs))
+	go w.loop()
+	return w
+}
+
+// queuedBytes 返回声卡侧排队：channel 里没写的 + 已写进声卡没播的。
+// 主循环投递时就给 writtenBytes 记账了，这段必须算进 sink，否则 queued 会漏。
+func (w *alsaWriter) queuedBytes() int64 {
+	return w.pending.Load() + w.delayBytes.Load()
+}
+
+// loop 独占一个 OS 线程写声卡，与主循环解耦。
+func (w *alsaWriter) loop() {
+	defer close(w.done)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	for {
+		select {
+		case <-w.stop:
+			return
+		case data := <-w.in:
+			w.eq.Process(data)
+			frames := C.ulong(len(data) / w.frameBytes)
+			n := C.wa_alsa_write(w.pcm, unsafe.Pointer(&data[0]), frames)
+			w.pending.Add(-int64(len(data)))
+			if n < 0 {
+				w.writeErr.Store(fmt.Errorf("alsa write: %s", C.GoString(C.wa_alsa_error(C.long(n)))))
+				return
+			}
+			AddPlayedBytes(int64(len(data)))
+			// 每次写完采样一次声卡排队和欠载，主循环只读快照。
+			w.delayBytes.Store(alsaQueuedBytes(w.pcm, w.frameBytes, w.rate))
+			w.xruns.Store(int64(C.wa_alsa_xruns(w.pcm)))
+		}
+	}
+}
+
+// write 投递一块按帧对齐的 PCM。channel 满时阻塞，形成背压。
+func (w *alsaWriter) write(data []byte) error {
+	// 先记账再投递：写线程取走后会减。select 失败（停止/出错）时把账减回。
+	n := int64(len(data))
+	w.pending.Add(n)
+	select {
+	case <-w.done:
+		w.pending.Add(-n)
+		if err, ok := w.writeErr.Load().(error); ok {
+			return err
+		}
+		return fmt.Errorf("alsa writer stopped")
+	case <-w.stop:
+		w.pending.Add(-n)
+		return fmt.Errorf("alsa writer stopped")
+	case w.in <- data:
+		return nil
+	}
+}
+
+// close 停止写线程并等待退出。必须在 C.wa_alsa_close 之前调用。
+func (w *alsaWriter) close() {
+	close(w.stop)
+	<-w.done
 }
 
 func boolInt(value bool) int {
