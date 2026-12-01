@@ -142,7 +142,7 @@ static int wa_alsa_configure(snd_pcm_t *pcm, unsigned int rate, unsigned int cha
 	snd_pcm_sw_params_alloca(&sw);
 	WA_TRY("sw_current", snd_pcm_sw_params_current(pcm, sw));
 	WA_TRY("sw_avail_min", snd_pcm_sw_params_set_avail_min(pcm, sw, period_size));
-	WA_TRY("sw_start", snd_pcm_sw_params_set_start_threshold(pcm, sw, 1));
+	WA_TRY("sw_start", snd_pcm_sw_params_set_start_threshold(pcm, sw, buffer_size * 3 / 4));
 	WA_TRY("sw_stop", snd_pcm_sw_params_set_stop_threshold(pcm, sw, buffer_size));
 	WA_TRY("sw_params", snd_pcm_sw_params(pcm, sw));
 
