@@ -303,46 +303,18 @@ func (q *pcmQueue) catchUpStep(r io.Reader, buf []byte, src pcmSource) (int, boo
 
 // catchUpDone 判断能不能退出追赶，返回非空字符串即退出原因。
 //
-// 退出只认"欠账还清"这一个硬条件：卡了多久就烧够多久。不能拿"输入速率降到
-// 实时"当退出条件——卡顿结束后上位机正在补发，速率会长时间高于实时，那个条件
-// 迟迟不成立，追赶就会被一路拖长，把好音频也烧掉(实测卡 86ms 烧到 508ms)。
+// 只认"欠账还清"这一个硬条件：卡了多久就烧够多久。之前还会在 socket 仍有积压、
+// 或输入速率没降到实时时反复抬高欠账，一次追赶被拖到 300-600ms；
+// 追赶期间上游持续补发，socket 里测到的多半是刚到的新鲜数据，拿它抬债等于白烧。
+// 欠账烧完就退出，残留积压交给稳态 fix() 按 30ms 一轮慢慢丢，避免长时间静音。
 func (q *pcmQueue) catchUpDone(gap time.Duration) string {
-	now := time.Now()
-	if now.Sub(q.catchStart) >= pcmCatchLimit {
+	if time.Since(q.catchStart) >= pcmCatchLimit {
 		return "超过单次上限"
-	}
-	// 内核缓冲里能看到比欠账更多的积压，说明链路上真的还挂着一坨，抬上去继续烧
-	if q.socketBytes > q.catchDebt {
-		q.catchDebt = q.catchSkips + q.socketBytes
 	}
 	if q.catchSkips < q.catchDebt {
 		return ""
 	}
-	// 欠账还清了，而且读又阻塞到"事故级"那么久，才说明链路里确实没有旧音频可烧。
-	// 门槛必须用 pcmStarveGap(80ms) 而不是更小的值：WiFi 恢复后数据是一阵阵
-	// 涌进来的，两次 burst 之间出现 40ms 空档很常见，按 40ms 判断会提前退出，
-	// 把没烧完的积压留在本机——那部分会以实时速率排出来，就是永久延迟。
-	if gap >= pcmStarveGap {
-		return "读阻塞已恢复"
-	}
-	// 内核缓冲里还挂着明显积压(至少 4 个读块)，继续追
-	if q.socketBytes >= msBytes(q.rate, q.frameBytes, 4*pcmReadChunkMs) {
-		q.catchDebt = q.catchSkips + q.socketBytes
-		return ""
-	}
-	// 欠账还清但数据还在以超过实时的速度灌进来，说明链路上还有积压没排完。
-	// 这条是 socket 量不到时唯一的"还没排空"信号，不能省：卡 86ms 却烧了
-	// 508ms 不是丢多了，是上位机内核发送缓冲里真的压着 500 多毫秒旧音频。
-	elapsed := now.Sub(q.catchWindowStart)
-	if elapsed >= pcmCatchWindow {
-		live := float64(q.rate) * float64(q.frameBytes)
-		if live <= 0 || float64(q.catchWindowBytes)/elapsed.Seconds() <= live*pcmCatchRate {
-			return "输入速率降到实时"
-		}
-		q.catchWindowStart = now
-		q.catchWindowBytes = 0
-	}
-	return ""
+	return "欠账还清"
 }
 
 func (q *pcmQueue) exitCatchUp(reason string) {
