@@ -240,6 +240,11 @@ func (h *webdavHandler) propfind(c *gin.Context) {
 	c.String(http.StatusMultiStatus, b.String())
 }
 
+// 判断是否macOS的屎
+func isAppleDouble(name string) bool {
+	return strings.HasPrefix(name, "._")
+}
+
 // put 上传或覆盖；先写同目录临时文件再改名，避免播放器读到半截文件
 func (h *webdavHandler) put(c *gin.Context) {
 	if !h.checkBase(c) {
@@ -247,6 +252,16 @@ func (h *webdavHandler) put(c *gin.Context) {
 	}
 	target, ok := h.resolve(c)
 	if !ok {
+		return
+	}
+	if isAppleDouble(filepath.Base(target)) {
+		// 假装保存成功
+		status := http.StatusCreated
+		if _, err := os.Stat(target); err == nil {
+			status = http.StatusNoContent
+		}
+		// log.Println("webdav: 跳过macOS的屎", target)
+		c.Status(status)
 		return
 	}
 	status := http.StatusCreated
