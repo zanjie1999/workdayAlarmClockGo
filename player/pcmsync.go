@@ -303,15 +303,24 @@ func (q *pcmQueue) catchUpStep(r io.Reader, buf []byte, src pcmSource) (int, boo
 
 // catchUpDone 判断能不能退出追赶，返回非空字符串即退出原因。
 //
-// 只认"欠账还清"这一个硬条件：卡了多久就烧够多久。之前还会在 socket 仍有积压、
-// 或输入速率没降到实时时反复抬高欠账，一次追赶被拖到 300-600ms；
-// 追赶期间上游持续补发，socket 里测到的多半是刚到的新鲜数据，拿它抬债等于白烧。
-// 欠账烧完就退出，残留积压交给稳态 fix() 按 30ms 一轮慢慢丢，避免长时间静音。
+// 欠账按 gap 起步，但 socket 里还挂着更多积压时必须抬上去继续烧——
+// 这些是链路上真实的旧音频，不烧掉就会以实时速率排出来，变成永久延迟。
+// "输入速率降到实时"那个退出条件不再用：补发期间速率会长期高于实时，
+// 拿它当退出条件会把追赶拖到几百毫秒、白烧好音频。
 func (q *pcmQueue) catchUpDone(gap time.Duration) string {
 	if time.Since(q.catchStart) >= pcmCatchLimit {
 		return "超过单次上限"
 	}
+	// socket 里能看到比欠账更多的积压，说明链路上还挂着一坨，抬上去继续烧
+	if q.socketBytes > q.catchDebt {
+		q.catchDebt = q.catchSkips + q.socketBytes
+	}
 	if q.catchSkips < q.catchDebt {
+		return ""
+	}
+	// 内核缓冲里还挂着明显积压(至少 4 个读块)，继续追
+	if q.socketBytes >= msBytes(q.rate, q.frameBytes, 4*pcmReadChunkMs) {
+		q.catchDebt = q.catchSkips + q.socketBytes
 		return ""
 	}
 	return "欠账还清"
