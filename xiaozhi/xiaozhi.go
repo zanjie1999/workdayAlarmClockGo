@@ -240,7 +240,8 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt ch
 			}, opts.Cfg.DisableWakeDuringPlayback)
 			defer wake.Stop()
 			waitWake = true
-			if opts.Cfg.DisableWakeDuringPlayback && !player.IsStop && !player.IsPaused {
+			if opts.Cfg.DisableWakeDuringPlayback &&
+				((!player.IsStop && !player.IsPaused) || player.PCMStreamStats().Active) {
 				logf("音乐播放中，语音唤醒暂时关闭")
 			} else {
 				logf("语音唤醒监听已启动，等待「小度小度」")

@@ -163,7 +163,10 @@ func (w *wakeWatcher) loop() {
 		case <-w.stop:
 			return
 		case <-ticker.C:
-			wantService := !w.disableDuringPlayback || sessionActive.Load() || player.IsStop || player.IsPaused
+			// 音乐播放和 /aplay 实时流都算"在播"：实时流是外部推 PCM 过来，
+			// 不碰播放器的 IsStop/IsPaused，只能看实时流指标里的 active。
+			playing := (!player.IsStop && !player.IsPaused) || player.PCMStreamStats().Active
+			wantService := !w.disableDuringPlayback || sessionActive.Load() || !playing
 			if !initialized {
 				initialized = true
 				if !wantService {
