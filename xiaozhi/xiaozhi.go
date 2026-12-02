@@ -630,7 +630,7 @@ func newAudioIO(deviceOut, deviceIn string, logf func(string)) (*audioIO, error)
 // Backend 报告采集后端名字，给页面显示。
 func (a *audioIO) Backend() string { return a.backend }
 
-func (a *audioIO) StartCapture(onFrame func([]int16)) error {
+func (a *audioIO) StartCapture(onFrame func([]int16, float64)) error {
 	a.srcMu.Lock()
 	defer a.srcMu.Unlock()
 	if a.rns {
@@ -639,8 +639,12 @@ func (a *audioIO) StartCapture(onFrame func([]int16)) error {
 	if a.src != nil {
 		return nil
 	}
+	// 新一轮采集：增益状态从零开始。打断恢复那条路（采集没停）走不到这里，
+	// 增益自然保留，不会每次挂回来都跳一下。
+	beginCapture()
 
 	logf := func(s string) { log.Println("小智音频：", s) }
+	logf("自动增益=" + onOff(conf.Cfg.Xiaozhi.AutoGain))
 
 	// 有厂商四麦前端就用它：波束、降噪、AEC 都在那边做完了，音质比裸麦好一截
 	if rnsAvailable() {

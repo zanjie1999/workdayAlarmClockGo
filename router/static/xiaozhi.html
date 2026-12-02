@@ -120,6 +120,12 @@
                     <span class="hint">播报中时直接开口就能打断</span>
                 </div>
             </div>
+            <div class="ui-row">
+                <span class="ui-label">自动增益</span>
+                <div class="ui-ctl">
+                    <input type="checkbox" id="autoGain">
+                </div>
+            </div>
             <div class="ui-row-stack">
                 <span class="ui-label">静默结束超时（秒）</span>
                 <div class="ui-ctl">
@@ -236,6 +242,7 @@ function load() {
         $('wakeEnabled').checked = !!c.wakeEnabled;
         $('disableWakeDuringPlayback').checked = !!c.disableWakeDuringPlayback;
         $('talkInterrupt').checked = !!c.talkInterrupt;
+        $('autoGain').checked = !!c.autoGain;
         var silenceSeconds = Math.round((Number(c.silenceTimeoutMs) || 8000) / 1000);
         $('silenceTimeoutSeconds').value = Math.max(2, Math.min(60, silenceSeconds));
         $('wsUrl').value = c.wsUrl || '';
@@ -259,6 +266,7 @@ function save() {
         + '&wakeEnabled=' + ($('wakeEnabled').checked ? 1 : 0)
         + '&disableWakeDuringPlayback=' + ($('disableWakeDuringPlayback').checked ? 1 : 0)
         + '&talkInterrupt=' + ($('talkInterrupt').checked ? 1 : 0)
+        + '&autoGain=' + ($('autoGain').checked ? 1 : 0)
         + '&silenceTimeoutMs=' + (silenceSeconds * 1000)
         + '&wsUrl=' + encodeURIComponent($('wsUrl').value)
         + '&deviceMac=' + encodeURIComponent($('deviceMac').value);

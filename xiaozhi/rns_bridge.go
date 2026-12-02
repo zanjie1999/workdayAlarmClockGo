@@ -97,7 +97,7 @@ var rnsCapture struct {
 	mu       sync.Mutex
 	opened   bool
 	started  bool
-	consumer func([]int16)
+	consumer func([]int16, float64)
 	pending  []int16
 	log      func(string)
 	// logCount 只打前几次回调，方便确认参数语义
@@ -121,7 +121,7 @@ func rnsAvailable() bool {
 }
 
 // startRNSCapture 打开前端并把音频交给 onFrame。
-func startRNSCapture(onFrame func([]int16), logf func(string)) error {
+func startRNSCapture(onFrame func([]int16, float64), logf func(string)) error {
 	if err := ensureFrontEndServer(logf); err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func handleRNSPCM(data *C.short, samples, a, b int) {
 	src := unsafe.Slice((*int16)(unsafe.Pointer(data)), samples)
 
 	var (
-		consumer func([]int16)
+		consumer func([]int16, float64)
 		logf     func(string)
 		frames   [][]int16
 	)
@@ -199,8 +199,9 @@ func handleRNSPCM(data *C.short, samples, a, b int) {
 		logf(fmt.Sprintf("前端回调 samples=%d a=%d b=%d", samples, a, b))
 	}
 
-	// 编码和发送放到锁外面做，别让网络慢的时候把前端线程堵住
+	// 编码和发送放到锁外面做，别让网络慢的时候把前端线程堵住。
+	// 公共处理层也在这里：前端只做波束/降噪/AEC，增益和电平测量归我们。
 	for _, frame := range frames {
-		consumer(frame)
+		consumer(frame, processCaptureFrame(frame))
 	}
 }

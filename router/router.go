@@ -692,6 +692,9 @@ func Init(urlPrefix string) *gin.Engine {
 		if v := c.Query("pauseMedia"); v != "" {
 			x.PauseMedia = queryBool(v)
 		}
+		if v := c.Query("autoGain"); v != "" {
+			x.AutoGain = queryBool(v)
+		}
 		if v := c.Query("silenceTimeoutMs"); v != "" {
 			n, err := strconv.Atoi(v)
 			if err != nil {

@@ -281,7 +281,7 @@ func openTinyCapCapture(logf func(string)) (*execCapture, error) {
 	return s, nil
 }
 
-func (c *execCapture) start(onFrame func([]int16)) {
+func (c *execCapture) start(onFrame func([]int16, float64)) {
 	go func() {
 		defer close(c.done)
 		defer c.cmd.Wait()
@@ -303,11 +303,13 @@ func (c *execCapture) start(onFrame func([]int16)) {
 			for i := range frame {
 				frame[i] = int16(binary.LittleEndian.Uint16(buf[i*2:]))
 			}
+			// 公共处理层：静默/打断判定要的是处理前的电平，所以由它一起返回
+			rawRMS := processCaptureFrame(frame)
 			select {
 			case <-c.stop:
 				return
 			default:
-				onFrame(frame)
+				onFrame(frame, rawRMS)
 			}
 		}
 	}()

@@ -28,6 +28,9 @@ type XiaozhiSettings struct {
 	SilenceTimeoutMs int `json:"silenceTimeoutMs"`
 	// PauseMedia 会话期间暂停正在放的音乐，避免外放糊住麦克风
 	PauseMedia bool `json:"pauseMedia"`
+	// AutoGain 上行自动增益：裸麦电平偏低时按说话段的响度补增益，压住忽大忽小。
+	// 采集帧的统一处理层，在唤醒和上行之前生效
+	AutoGain bool `json:"autoGain"`
 	// WakeEnabled 语音唤醒开关；关掉后只能手动开始会话
 	WakeEnabled bool `json:"wakeEnabled"`
 	// DisableWakeDuringPlayback 播放音乐时暂停四麦前端，暂停或停止后恢复
@@ -61,6 +64,7 @@ func DefaultXiaozhi() XiaozhiSettings {
 		AutoContinue:              true,
 		SilenceTimeoutMs:          8000,
 		PauseMedia:                true,
+		AutoGain:                  true,
 		WakeEnabled:               false,
 		DisableWakeDuringPlayback: false,
 		TalkInterrupt:             false,

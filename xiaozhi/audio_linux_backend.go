@@ -24,8 +24,12 @@ type playbackSink interface {
 }
 
 // captureSource 麦克风采集。
+//
+// onFrame 的第二个参数是这一帧**未经增益**的 RMS（int16 采样单位）。
+// 采集帧在交出去之前已经过 processCaptureFrame，音频本身是增益后的，
+// 电平判定必须用原始值——阈值按裸电平标定的。
 type captureSource interface {
-	start(onFrame func([]int16))
+	start(onFrame func([]int16, float64))
 	close()
 	Backend() string
 	Channels() int

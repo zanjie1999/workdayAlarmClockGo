@@ -360,8 +360,8 @@ func openALSACapture(device string, log func(string)) (*alsaCapture, error) {
 	}, nil
 }
 
-// start 起读取线程：硬件数据 → 混单声道 → 按 FrameSamples 切帧回调。
-func (c *alsaCapture) start(onFrame func([]int16)) {
+// start 起读取线程：硬件数据 → 混单声道 → 按 FrameSamples 切帧 → 处理 → 回调。
+func (c *alsaCapture) start(onFrame func([]int16, float64)) {
 	go func() {
 		defer close(c.done)
 		// 一次读 20ms 的量，多读一点减少系统调用
@@ -395,7 +395,8 @@ func (c *alsaCapture) start(onFrame func([]int16)) {
 					out := make([]int16, core.FrameSamples)
 					copy(out, frame)
 					frame = frame[:0]
-					onFrame(out)
+					// 公共处理层：静默/打断判定要的是处理前的电平，所以由它一起返回
+					onFrame(out, processCaptureFrame(out))
 				}
 			}
 		}

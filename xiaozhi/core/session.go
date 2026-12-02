@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net/http"
 	"strings"
 	"sync"
@@ -38,7 +37,9 @@ type Transport interface {
 type AudioIO interface {
 	// StartCapture 开始采集，每凑满 FrameSamples 个采样回调一次。
 	// 回调是阻塞的：实现方要自己保证背压，不要无限堆队列。
-	StartCapture(onFrame func([]int16)) error
+	// pcm 已经过采集侧的公共后处理（自动增益），rawRMS 是处理**前**的电平，
+	// 静默和打断判定用的就是它——那几个阈值是按原始电平标定的。
+	StartCapture(onFrame func(pcm []int16, rawRMS float64)) error
 	// StopCapture 停止采集，可重复调用
 	StopCapture()
 	// Play 把一段 PCM 放进播放队列（非阻塞）。rate 是这段音频的采样率。
@@ -554,12 +555,12 @@ func (s *session) startCapture() {
 	s.rmsIdx = 0
 	s.rmsCount = 0
 	s.detectorSince = 0
-	err := s.deps.Audio.StartCapture(func(pcm []int16) {
+	err := s.deps.Audio.StartCapture(func(pcm []int16, rawRMS float64) {
 		if len(pcm) != FrameSamples {
 			return
 		}
 		s.pushPreroll(pcm)
-		if s.observeLevel(pcm) {
+		if s.observeLevel(rawRMS) {
 			// 当前帧已放入预录缓存，由打断事件按检测到的语音起点补发。
 			return
 		}
@@ -610,13 +611,11 @@ func (s *session) keepRecording() bool {
 
 // observeLevel 在采集线程上跑：说话续静默计时 + 播报中按音量突增判打断。
 // 只做几次比较和环形写，任何耗时操作都会让采集缓冲溢出。
-func (s *session) observeLevel(pcm []int16) bool {
-	var sum float64
-	for _, v := range pcm {
-		f := float64(v)
-		sum += f * f
-	}
-	rms := math.Sqrt(sum / float64(len(pcm)))
+//
+// rms 是采集侧测的**原始**电平，不是增益后的：interruptMinRMS、voiceRMSThreshold
+// 这些阈值都是按裸电平标定的。跟着自动增益走的话，底噪会被一起抬高，
+// 静默就永远判不出来，会话也结束不了。
+func (s *session) observeLevel(rms float64) bool {
 	now := time.Now()
 
 	// 一次打断对应用户的一句话。助手快速恢复播报时，等这句话结束并
