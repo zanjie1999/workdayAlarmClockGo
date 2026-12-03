@@ -481,7 +481,7 @@ func Init(urlPrefix string) *gin.Engine {
 			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>msg is empty</h1>"+js2home))
 			return
 		}
-		app.Send(msg)
+		app.Send(strings.ReplaceAll(msg, "\n", "\\n"))
 		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("ok"+js2home))
 	})
 
@@ -1056,19 +1056,20 @@ func Init(urlPrefix string) *gin.Engine {
 	})
 
 	root.GET("/restart", func(c *gin.Context) {
-		// 做不到的，因为要运行完这个方法才会返回
-		// c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(js2back))
-		if conf.IsApp {
-			app.Send("RESTART")
-			os.Exit(0)
-		} else {
-			// 统一用 update.Restart，它执行的是启动时缓存的路径，
-			// 不会因为更新过程中进程 exec 到过别处而找错目标
-			if err := update.Restart(); err != nil {
-				log.Println("重启失败", err)
-				c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>重启失败</h1>"+js2home))
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>正在重启</h1>"+js2home))
+		go func() {
+			time.Sleep(time.Second)
+			if conf.IsApp {
+				app.Send("RESTART")
+				os.Exit(0)
+			} else {
+				// 统一用 update.Restart，它执行的是启动时缓存的路径，
+				// 不会因为更新过程中进程 exec 到过别处而找错目标
+				if err := update.Restart(); err != nil {
+					log.Println("重启失败", err)
+				}
 			}
-		}
+		}()
 	})
 
 	// 自动停止

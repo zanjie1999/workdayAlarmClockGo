@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "56.1"
+	VERSION  = "56.3"
 	lasthhmm = ""
 )
 
@@ -264,8 +264,7 @@ func selfUpdate() {
 }
 
 func checkUpdate() {
-	log.Println("在哔哩哔哩/公众号关注 郑羊羊 查看使用教程")
-	log.Println("免费开源，禁止商用，如为购买所得，请举报退款")
+	fmt.Println("\n在哔哩哔哩/公众号关注 郑羊羊 查看使用教程\n免费开源，禁止商用，如为购买所得，请举报退款")
 	for i := 0; i < 3; i++ {
 		// 检查更新
 		p, err := update.Check()
@@ -423,8 +422,7 @@ func main() {
 		if conf.IsApp {
 			fmt.Println("ECHO 访问http://" + ip + conf.Port)
 		}
-		// 人类可读的提示走 stderr，别污染 stdout 的事件流
-		log.Println("使用浏览器访问 http://" + ip + conf.Port + " 进入后台")
+		fmt.Println("使用浏览器访问 http://" + ip + conf.Port + " 进入后台\n")
 		// 用 http.Server 是为了 ConnState：播放实时流时要拿 net.Conn
 		// 去查内核接收缓冲里还压着多少没读的旧音频，也能顺手收紧这个缓冲
 		srv := &http.Server{
