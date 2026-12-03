@@ -8,9 +8,12 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"workdayAlarmClock/alarm"
@@ -324,20 +327,161 @@ func Status() string {
 
 	playing := !player.IsStop && !player.IsPaused
 
+	startCpuSampler()
+
 	status := map[string]any{
-		"battery":       battery,
-		"charging":      charging,
-		"screen":        screen,
-		"brightness":    brightness,
-		"ip":            ip,
-		"storageFreeMB": freeStorageMB(),
-		"memFreeMB":     freeMemMB(),
-		"time":          time.Now().Format("2006-01-02 15:04") + " " + weekdayCN(time.Now()),
-		"playing":       playing,
-		"version":       conf.Version,
-		"volume":        player.NowVol,
+		"battery":        battery,
+		"charging":       charging,
+		"screen":         screen,
+		"brightness":     brightness,
+		"ip":             ip,
+		"storageFreeMB":  freeStorageMB(),
+		"memFreeMB":      freeMemMB(),
+		"cpuCores":       cpuCores(),
+		"cpuLoadPercent": int(cpuLoadPercent.Load()),
+		"cpuMaxFreqMHz":  cpuMaxFreqMHz(),
+		"time":           time.Now().Format("2006-01-02 15:04") + " " + weekdayCN(time.Now()),
+		"playing":        playing,
+		"version":        conf.Version,
+		"volume":         player.NowVol,
 	}
 	return jsonLine(status)
+}
+
+// ---------------- CPU 状态（MCP 设备状态用） ----------------
+
+const (
+	// cpuSampleInterval 占用率的采样间隔。MCP 调用是偶发的，后台每秒采一次，
+	// 取到的就是"最近一秒"，和调用频率无关。
+	cpuSampleInterval = time.Second
+)
+
+var (
+	cpuSamplerOnce sync.Once
+	cpuLoadPercent atomic.Int32 // -1 表示还没采到
+	cpuCoresOnce   sync.Once
+	cpuCoresValue  = -1
+	cpuFreqOnce    sync.Once
+	cpuFreqValue   = -1
+)
+
+// startCpuSampler 起一次后台采样：先在本地留个基线，之后每秒更新占用率。
+func startCpuSampler() {
+	cpuSamplerOnce.Do(func() {
+		cpuLoadPercent.Store(-1)
+		go func() {
+			var lastTotal, lastBusy uint64
+			first := true
+			for {
+				if total, busy, ok := readCPUTimes(); ok {
+					if !first && total > lastTotal {
+						cpuLoadPercent.Store(int32((busy - lastBusy) * 100 / (total - lastTotal)))
+					}
+					lastTotal, lastBusy, first = total, busy, false
+				}
+				time.Sleep(cpuSampleInterval)
+			}
+		}()
+	})
+}
+
+// readCPUTimes 读 /proc/stat 第一行 → 总时间、忙时间（jiffies，只看差值）。
+// 只取到第 8 列（steal），guest/guest_nice 已经算在 user/nice 里，再加会重复。
+func readCPUTimes() (total, busy uint64, ok bool) {
+	raw, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0, 0, false
+	}
+	line := string(raw)
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 5 || fields[0] != "cpu" {
+		return 0, 0, false
+	}
+	var sum, idle uint64
+	for i := 1; i < len(fields) && i <= 8; i++ {
+		v, _ := strconv.ParseUint(fields[i], 10, 64)
+		sum += v
+		if i == 3 || i == 4 { // idle + iowait
+			idle += v
+		}
+	}
+	if sum == 0 {
+		return 0, 0, false
+	}
+	return sum, sum - idle, true
+}
+
+// cpuCores 物理核数：/sys/devices/system/cpu/present，读不到退 runtime.NumCPU。
+func cpuCores() int {
+	cpuCoresOnce.Do(func() {
+		if raw, err := os.ReadFile("/sys/devices/system/cpu/present"); err == nil {
+			cpuCoresValue = parseCPUList(strings.TrimSpace(string(raw)))
+		}
+		if cpuCoresValue <= 0 {
+			cpuCoresValue = runtime.NumCPU()
+		}
+	})
+	return cpuCoresValue
+}
+
+// parseCPUList 解析 "0-3" → 4，"0-1,4-5" → 4，"0" → 1；解析不出来给 -1。
+func parseCPUList(raw string) int {
+	if raw == "" {
+		return -1
+	}
+	count := 0
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		from, to, isRange := strings.Cut(part, "-")
+		if !isRange {
+			if _, err := strconv.Atoi(part); err != nil {
+				return -1
+			}
+			count++
+			continue
+		}
+		a, err1 := strconv.Atoi(strings.TrimSpace(from))
+		b, err2 := strconv.Atoi(strings.TrimSpace(to))
+		if err1 != nil || err2 != nil || b < a {
+			return -1
+		}
+		count += b - a + 1
+	}
+	if count <= 0 {
+		return -1
+	}
+	return count
+}
+
+// cpuMaxFreqMHz 最高主频（MHz）：直接读最后一个核的 cpuinfo_max_freq。
+// 大小核的编号是"小核在前、大核在后"，最后一个就是最大核；
+// 那个节点没有（部分内核只导出小核的 policy）再往前一个个试，全都没有给 -1。
+func cpuMaxFreqMHz() int {
+	cpuFreqOnce.Do(func() {
+		cores := cpuCores()
+		nodes := []string{"cpuinfo_max_freq", "scaling_max_freq"}
+		for index := cores - 1; index >= 0; index-- {
+			for _, node := range nodes {
+				raw, err := os.ReadFile(fmt.Sprintf("/sys/devices/system/cpu/cpu%d/cpufreq/%s", index, node))
+				if err != nil {
+					continue
+				}
+				khz, perr := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+				if perr != nil || khz <= 0 {
+					continue
+				}
+				cpuFreqValue = int(khz / 1000)
+				return
+			}
+		}
+	})
+	return cpuFreqValue
 }
 
 // jsonLine 拼一行紧凑 JSON，键按字母序，方便肉眼对比。

@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "56.3"
+	VERSION  = "56.4"
 	lasthhmm = ""
 )
 
@@ -176,6 +176,12 @@ func shellInput() {
 				weather.GetWeather("")
 			case "update":
 				go checkUpdate()
+			case "sysinfo":
+				if conf.IsApp {
+					app.SendLocal("SYSINFO")
+				} else {
+					fmt.Println(command.Status())
+				}
 			default:
 				switch {
 				case strings.HasPrefix(cmd, "echo "):

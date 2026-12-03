@@ -21,6 +21,7 @@ import (
 	"time"
 	"workdayAlarmClock/alarm"
 	"workdayAlarmClock/app"
+	"workdayAlarmClock/command"
 	"workdayAlarmClock/conf"
 	"workdayAlarmClock/display"
 	"workdayAlarmClock/nemusic"
@@ -315,6 +316,16 @@ func Init(urlPrefix string) *gin.Engine {
 		c.JSON(200, gin.H{
 			"message": "Hello World!",
 		})
+	})
+
+	// 设备状态：同小智MCP的self.get_device_status
+	root.GET("/sysinfo", func(c *gin.Context) {
+		if conf.IsApp {
+			app.SendLocal("SYSINFO")
+			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>App请看控制台</h1>"+js2home))
+			return
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(command.Status()))
 	})
 
 	root.GET("/prev", func(c *gin.Context) {
