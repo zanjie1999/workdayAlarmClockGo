@@ -264,6 +264,8 @@ func selfUpdate() {
 }
 
 func checkUpdate() {
+	log.Println("在哔哩哔哩/公众号关注 郑羊羊 查看使用教程")
+	log.Println("免费开源，禁止商用，如为购买所得，请举报退款")
 	for i := 0; i < 3; i++ {
 		// 检查更新
 		p, err := update.Check()
