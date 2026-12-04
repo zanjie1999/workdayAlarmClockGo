@@ -262,7 +262,6 @@ func checkUpdate() {
 
 		if conf.IsApp {
 			app.Send("HASUPDATE")
-			app.Send("ECHO 有新版本v" + p.Latest)
 			return
 		}
 		if p.Asset == "" {
