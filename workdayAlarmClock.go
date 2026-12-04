@@ -254,6 +254,11 @@ func checkUpdate() {
 		if !p.HasUpdate {
 			app.SendLocal("ECHO 当前已是最新版本 v" + VERSION)
 			log.Println("当前已是最新版本 v"+VERSION+" 开源仓库：", update.RepoURL())
+			go func() {
+				// 把显示重置回去
+				time.Sleep(10 * time.Minute)
+				app.SendLocal("ECHO 工作咩闹钟")
+			}()
 			return
 		}
 		app.SendLocal("ECHO 有新版本v" + p.Latest)
