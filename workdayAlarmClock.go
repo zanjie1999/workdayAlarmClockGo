@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "56.4"
+	VERSION  = "56.5"
 	lasthhmm = ""
 )
 
@@ -239,51 +239,24 @@ func updateRepo() string {
 	return "zanjie1999/workdayAlarmClockGo"
 }
 
-// 手动更新，会重启进程所以放在goroutine里
-func selfUpdate() {
-	if conf.IsApp {
-		fmt.Println("Android 版请在 App 内更新")
-		return
-	}
-	p, err := update.Check()
-	if err != nil {
-		fmt.Println("检查更新失败", err)
-		return
-	}
-	if !p.HasUpdate {
-		fmt.Println("当前已是最新版本 v" + VERSION)
-		return
-	}
-	if p.Asset == "" {
-		fmt.Println("Release 里没有适合当前设备的文件，请手动下载", update.RepoURL()+"/releases")
-		return
-	}
-	if player.IsAlarm || !player.IsStop {
-		fmt.Println("正在播放，停止后再更新")
-		return
-	}
-	fmt.Println("正在更新到 v" + p.Latest + " ...")
-	// Apply 成功时进程已经被新版本接管（exec 过去），不会返回
-	if err := update.Apply(p); err != nil {
-		fmt.Println("更新失败", err)
-	}
-}
-
 func checkUpdate() {
 	fmt.Println("\n在哔哩哔哩/公众号关注 郑羊羊 查看使用教程\n免费开源，禁止商用，如为购买所得，请举报退款")
 	for i := 0; i < 3; i++ {
 		// 检查更新
 		p, err := update.Check()
 		if err != nil {
+			app.SendLocal("ECHO 检查更新失败")
 			log.Println("检查更新失败", err)
 			time.Sleep(4 * time.Minute)
 			continue
 		}
 		// 只有远端版本比当前新才提示，当前版本更高（自己编译的）不提示
 		if !p.HasUpdate {
+			app.SendLocal("ECHO 当前已是最新版本 v" + VERSION)
 			log.Println("当前已是最新版本 v"+VERSION+" 开源仓库：", update.RepoURL())
 			return
 		}
+		app.SendLocal("ECHO 有新版本v" + p.Latest)
 		log.Println("\n发现新版本v" + p.Latest + "，更新内容：" + p.Release)
 		log.Println("下载地址：", update.RepoURL()+"/releases")
 
@@ -293,17 +266,20 @@ func checkUpdate() {
 			return
 		}
 		if p.Asset == "" {
+			app.SendLocal("ECHO 没有适合的文件，请手动下载")
 			log.Println("Release 里没有适合当前设备的文件，请手动下载")
 			return
 		}
 		// 等一下再动手，避开启动阶段的网络/音频初始化
 		time.Sleep(30 * time.Second)
 		if player.IsAlarm || !player.IsStop {
+			app.SendLocal("ECHO 正在播放，跳过更新")
 			log.Println("正在播放，跳过本次自动更新，可稍后手动更新")
 			return
 		}
 		// Apply 成功时进程已经被新版本接管（exec 过去），不会返回
 		if err := update.Apply(p); err != nil {
+			app.SendLocal("ECHO 更新失败，" + err.Error())
 			log.Println("自动更新失败", err)
 			return
 		}
@@ -408,12 +384,9 @@ func main() {
 	if conf.AppProto() {
 		weather.GetWeather("")
 	}
-	if !conf.IsApp || conf.IsApp && conf.Cfg.Wakelock {
-		// Android 不开 Wakelock 时靠壳的精确闹钟唤醒，不需要内置定时器
-		// 开了 Wakelock 才有常驻 CPU 锁，用内置定时器兜底
-		log.Println("内置定时器已启用")
-		go timer()
-	}
+	// 给Android兜底，定时器无条件开
+	// log.Println("内置定时器已启用")
+	go timer()
 	go shellInput()
 	// LVGL 模式：每秒往 stdout 报 POS/DUR/VOL（内部自己判断 IsLvgl）
 	player.StartReporter()
@@ -426,7 +399,7 @@ func main() {
 	for {
 		conf.Port = fmt.Sprintf(":%d", port)
 		if conf.IsApp {
-			fmt.Println("ECHO 访问http://" + ip + conf.Port)
+			app.SendLocal("ECHO 访问http://" + ip + conf.Port)
 		}
 		fmt.Println("使用浏览器访问 http://" + ip + conf.Port + " 进入后台\n")
 		// 用 http.Server 是为了 ConnState：播放实时流时要拿 net.Conn

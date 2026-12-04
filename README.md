@@ -280,6 +280,8 @@ ip
 checkupdate
 # 更新到最新版本（下载替换后自动重启）
 update
+# 获取系统信息
+sysinfo
 ```
 
 ## 特殊设备适配

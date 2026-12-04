@@ -42,7 +42,9 @@ func Send(s string) {
 }
 
 func SendLocal(s string) {
-	fmt.Println(s)
+	if conf.IsApp || conf.IsLvgl {
+		fmt.Println(s)
+	}
 }
 
 // 播放url
