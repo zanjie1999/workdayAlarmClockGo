@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"workdayAlarmClock/alarm"
@@ -327,8 +326,6 @@ func Status() string {
 
 	playing := !player.IsStop && !player.IsPaused
 
-	startCpuSampler()
-
 	status := map[string]any{
 		"battery":        battery,
 		"charging":       charging,
@@ -338,7 +335,7 @@ func Status() string {
 		"storageFreeMB":  freeStorageMB(),
 		"memFreeMB":      freeMemMB(),
 		"cpuCores":       cpuCores(),
-		"cpuLoadPercent": int(cpuLoadPercent.Load()),
+		"cpuLoadPercent": cpuLoadPercent(),
 		"cpuMaxFreqMHz":  cpuMaxFreqMHz(),
 		"time":           time.Now().Format("2006-01-02 15:04") + " " + weekdayCN(time.Now()),
 		"playing":        playing,
@@ -350,39 +347,26 @@ func Status() string {
 
 // ---------------- CPU 状态（MCP 设备状态用） ----------------
 
-const (
-	// cpuSampleInterval 占用率的采样间隔。MCP 调用是偶发的，后台每秒采一次，
-	// 取到的就是"最近一秒"，和调用频率无关。
-	cpuSampleInterval = time.Second
-)
-
 var (
-	cpuSamplerOnce sync.Once
-	cpuLoadPercent atomic.Int32 // -1 表示还没采到
-	cpuCoresOnce   sync.Once
-	cpuCoresValue  = -1
-	cpuFreqOnce    sync.Once
-	cpuFreqValue   = -1
+	cpuCoresOnce  sync.Once
+	cpuCoresValue = -1
+	cpuFreqOnce   sync.Once
+	cpuFreqValue  = -1
 )
 
-// startCpuSampler 起一次后台采样：先在本地留个基线，之后每秒更新占用率。
-func startCpuSampler() {
-	cpuSamplerOnce.Do(func() {
-		cpuLoadPercent.Store(-1)
-		go func() {
-			var lastTotal, lastBusy uint64
-			first := true
-			for {
-				if total, busy, ok := readCPUTimes(); ok {
-					if !first && total > lastTotal {
-						cpuLoadPercent.Store(int32((busy - lastBusy) * 100 / (total - lastTotal)))
-					}
-					lastTotal, lastBusy, first = total, busy, false
-				}
-				time.Sleep(cpuSampleInterval)
-			}
-		}()
-	})
+// cpuLoadPercent 最近一秒的 CPU 占用百分比：当场读两次 /proc/stat（中间 sleep 1 秒）算差值。
+func cpuLoadPercent() int {
+	lastTotal, lastBusy, ok := readCPUTimes()
+	if !ok {
+		return -1
+	}
+	time.Sleep(time.Second)
+	total, busy, ok := readCPUTimes()
+	// 计数器回绕时 busy 可能变小，这种差值不能拿来算
+	if !ok || total <= lastTotal || busy < lastBusy {
+		return -1
+	}
+	return int((busy - lastBusy) * 100 / (total - lastTotal))
 }
 
 // readCPUTimes 读 /proc/stat 第一行 → 总时间、忙时间（jiffies，只看差值）。

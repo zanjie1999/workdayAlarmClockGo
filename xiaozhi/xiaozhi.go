@@ -34,6 +34,9 @@ var (
 	interruptCh chan struct{}
 	// sessionActive 当前是否有一轮对话在跑，唤醒进来时据此决定是"开始"还是"打断"
 	sessionActive atomic.Bool
+	// pendingChime 唤醒后还欠一声「咚叮」。音乐在唤醒时通常还占着声卡，
+	// 得等 runOnce 把它让出去之后再播。
+	pendingChime atomic.Bool
 )
 
 // Available 当前编译形态下功能是否可用（stub 里恒为 false）。
@@ -150,6 +153,9 @@ func Trigger() bool {
 		}
 		return true
 	}
+	// 所有"开始一轮"的入口（/ai、页面按钮、stop 键、唤醒词）都要有那声「咚叮」，
+	// 统一在这里记账，由 runOnce 在把设备让出来之后播。
+	pendingChime.Store(true)
 	select {
 	case ch <- struct{}{}:
 	default:
@@ -230,12 +236,14 @@ func runLoop(ctx context.Context, opts Options, trig chan struct{}, interrupt ch
 	if opts.Cfg.WakeEnabled {
 		if rnsWakeAvailable() {
 			wake := startWakeWatcher(ctx, logf, func() {
-				// 先给个「咚叮」，和 Android 一样
-				go playWakeChime(logf)
 				if sessionActive.Load() {
+					// 会话进行中，音乐早就让出去了，提示音直接在这儿播
+					go playWakeChime(logf)
 					signalInterrupt(ctx, interrupt)
 					return
 				}
+				// 音乐可能还占着设备，记下来，由 runOnce 在暂停音乐之后补播
+				pendingChime.Store(true)
 				signalTrigger(ctx, trig)
 			}, opts.Cfg.DisableWakeDuringPlayback)
 			defer wake.Stop()
@@ -500,18 +508,11 @@ func runOnce(ctx context.Context, opts Options, endpoint core.Endpoint, interrup
 	if err != nil {
 		return err
 	}
-	defer audio.Close()
-
-	sessionActive.Store(true)
-	defer sessionActive.Store(false)
-
-	update(func(st *Status) { st.Backend = audio.Backend() })
 
 	paused := false
-	if opts.Cfg.PauseMedia && !player.IsStop && !player.IsPaused {
-		player.Pause()
-		paused = true
-	}
+	// 恢复音乐必须排在 audio.Close 之后：会话结束时小智的 TTS sink 还握着声卡，
+	// 这时候去开音乐只会拿到 EBUSY，歌就再也回不来了。defer 是后进先出，
+	// 所以这条要登记在 audio.Close 之前。
 	defer func() {
 		// 只恢复我们自己暂停的；本来就没播的不能让它突然唱起来
 		if paused && !player.IsStop {
@@ -520,6 +521,22 @@ func runOnce(ctx context.Context, opts Options, endpoint core.Endpoint, interrup
 		// 会话结束，把 ECHO 行还给正在播的歌名（没在播就什么都不发）
 		echoNowPlaying()
 	}()
+	defer audio.Close()
+
+	sessionActive.Store(true)
+	defer sessionActive.Store(false)
+
+	update(func(st *Status) { st.Backend = audio.Backend() })
+
+	if opts.Cfg.PauseMedia && !player.IsStop && !player.IsPaused {
+		player.Pause()
+		paused = true
+	}
+	// 唤醒提示音放在这儿：唤醒回调里播的时候音乐还占着设备，必然没声。
+	// 等到这里音乐已经让出去了，才播得响。
+	if pendingChime.Swap(false) {
+		playWakeChime(func(s string) { log.Println("小智音频：", s) })
+	}
 
 	deps := core.Deps{
 		Audio:   audio,

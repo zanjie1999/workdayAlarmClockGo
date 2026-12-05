@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "56.5"
+	VERSION  = "57.1"
 	lasthhmm = ""
 )
 
@@ -255,8 +255,8 @@ func checkUpdate() {
 			app.SendLocal("ECHO 当前已是最新版本 v" + VERSION)
 			log.Println("当前已是最新版本 v"+VERSION+" 开源仓库：", update.RepoURL())
 			// 把显示重置回去
-			time.Sleep(10 * time.Second)
-			app.SendLocal("ECHO 工作咩闹钟")
+			time.Sleep(5 * time.Second)
+			app.SendLocal("ECHO ")
 			return
 		}
 		app.SendLocal("ECHO 有新版本v" + p.Latest)

@@ -205,6 +205,170 @@ func isDirectALSA() bool {
 	return filepath.Base(ShellPlayer) == "alsa"
 }
 
+// aplayPipe 音乐播放用的 aplay 子进程，可以杀掉再重建。
+//
+// 为什么要重建：ALSA 的播放设备是独占的，暂停时只要 fd 还在，别的程序
+// （小智的 TTS、唤醒提示音）拿到的就是 EBUSY。而 aplay 没有"只让出设备、
+// 不结束播放"的能力——SIGSTOP 只是冻住进程，fd 照样开着——所以只能杀掉。
+type aplayPipe struct {
+	rate int
+
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	stdin  io.WriteCloser
+	paused bool
+	resume chan struct{}
+	closed bool
+}
+
+var (
+	musicPipeMu sync.Mutex
+	musicPipe   *aplayPipe
+)
+
+func newAplayPipe(rate int) *aplayPipe {
+	return &aplayPipe{rate: rate}
+}
+
+func setMusicPipe(p *aplayPipe) {
+	musicPipeMu.Lock()
+	musicPipe = p
+	musicPipeMu.Unlock()
+}
+
+func clearMusicPipe(p *aplayPipe) {
+	musicPipeMu.Lock()
+	if musicPipe == p {
+		musicPipe = nil
+	}
+	musicPipeMu.Unlock()
+}
+
+func activeMusicPipe() *aplayPipe {
+	musicPipeMu.Lock()
+	defer musicPipeMu.Unlock()
+	return musicPipe
+}
+
+// Write 暂停时先让出设备：杀掉子进程，然后卡在这里等恢复。
+// 恢复后用同一块数据重建子进程，所以这一块音频不会丢。
+func (p *aplayPipe) Write(b []byte) (int, error) {
+	for {
+		p.mu.Lock()
+		for p.paused {
+			wait := p.resume
+			p.mu.Unlock()
+			<-wait
+			p.mu.Lock()
+		}
+		if p.closed {
+			p.mu.Unlock()
+			return 0, io.ErrClosedPipe
+		}
+		if p.cmd == nil {
+			if err := p.startLocked(); err != nil {
+				p.mu.Unlock()
+				return 0, err
+			}
+		}
+		stdin := p.stdin
+		p.mu.Unlock()
+
+		n, err := stdin.Write(b)
+		if err == nil {
+			return n, nil
+		}
+		p.mu.Lock()
+		p.killLocked()
+		paused := p.paused
+		p.mu.Unlock()
+		if paused {
+			// 是我们为了暂停杀掉的，不是真失败；恢复后把这一块重写一遍
+			continue
+		}
+		return n, err
+	}
+}
+
+func (p *aplayPipe) startLocked() error {
+	cmd := pcmCommand(p.rate)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := startUnixCmd(cmd); err != nil {
+		_ = stdin.Close()
+		return err
+	}
+	p.cmd, p.stdin = cmd, stdin
+	return nil
+}
+
+func (p *aplayPipe) killLocked() {
+	if p.stdin != nil {
+		_ = p.stdin.Close()
+		p.stdin = nil
+	}
+	if p.cmd != nil {
+		if p.cmd.Process != nil {
+			_ = p.cmd.Process.Kill()
+		}
+		_ = p.cmd.Wait()
+		clearUnixCmd(p.cmd)
+		p.cmd = nil
+	}
+}
+
+// Pause 让出设备：子进程直接杀掉。
+func (p *aplayPipe) Pause() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.paused || p.closed {
+		return
+	}
+	p.paused = true
+	p.resume = make(chan struct{})
+	p.killLocked()
+}
+
+// Resume 放行写线程；下一块写入时会按同一套参数重建子进程。
+func (p *aplayPipe) Resume() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.paused {
+		return
+	}
+	p.paused = false
+	if p.resume != nil {
+		close(p.resume)
+		p.resume = nil
+	}
+}
+
+// Stop 正常收尾：关掉管道让 aplay 把缓冲里剩下的音频播完，再回收进程。
+// 暂停时子进程已经没了，直接返回。
+func (p *aplayPipe) Stop() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed = true
+	p.paused = false
+	if p.resume != nil {
+		close(p.resume)
+		p.resume = nil
+	}
+	if p.cmd == nil {
+		return nil
+	}
+	if p.stdin != nil {
+		_ = p.stdin.Close()
+		p.stdin = nil
+	}
+	err := p.cmd.Wait()
+	clearUnixCmd(p.cmd)
+	p.cmd = nil
+	return err
+}
+
 func pcmURL(url string) error {
 	if isDirectALSA() {
 		return alsaPlayURL(url)
@@ -238,16 +402,35 @@ func pcmURL(url string) error {
 		return fmt.Errorf("decode mp3: %w", err)
 	}
 	SetPCMRate(decoder.SampleRate())
-	cmd := pcmCommand(decoder.SampleRate())
-	stdin, err := cmd.StdinPipe()
-	if err != nil {
-		return err
-	}
-	if err = startUnixCmd(cmd); err != nil {
-		return err
-	}
-	if IsPaused {
-		_ = signalUnixCmd(syscall.SIGSTOP)
+	// aplay 走一条可以随时释放的管道。暂停时只把设备让出去是不够的——
+	// SIGSTOP 冻住的进程照样占着 fd——必须把子进程杀掉，恢复时按同一套参数
+	// 重建，接着喂同一个解码器。代价是丢弃管道+声卡缓冲里那 ~100ms。
+	// tinyplay/kindle 没有重建流程（tinyplay 每次都要重发 WAV 头），保持原样。
+	var pipe *aplayPipe
+	var writer io.Writer
+	var cmd *exec.Cmd
+	var stdin io.WriteCloser
+	if filepath.Base(ShellPlayer) == "aplay" {
+		pipe = newAplayPipe(decoder.SampleRate())
+		if IsPaused {
+			pipe.Pause()
+		}
+		setMusicPipe(pipe)
+		defer clearMusicPipe(pipe)
+		writer = pipe
+	} else {
+		cmd = pcmCommand(decoder.SampleRate())
+		stdin, err = cmd.StdinPipe()
+		if err != nil {
+			return err
+		}
+		if err = startUnixCmd(cmd); err != nil {
+			return err
+		}
+		if IsPaused {
+			_ = signalUnixCmd(syscall.SIGSTOP)
+		}
+		writer = stdin
 	}
 
 	var copyErr error
@@ -273,12 +456,24 @@ func pcmURL(url string) error {
 		binary.LittleEndian.PutUint16(header[34:36], bitsPerSample)
 		copy(header[36:40], "data")
 		binary.LittleEndian.PutUint32(header[40:44], maxDataSize)
-		_, copyErr = stdin.Write(header)
+		_, copyErr = writer.Write(header)
 	}
 	if copyErr == nil {
 		// 包一层计数器：写进管道的字节数就是播放位置（暂停时管道堵塞，计数自然停）
-		copyErr = copyWithEQ(&pcmCounter{w: stdin}, decoder, decoder.SampleRate())
+		copyErr = copyWithEQ(&pcmCounter{w: writer}, decoder, decoder.SampleRate())
 	}
+
+	if pipe != nil {
+		waitErr := pipe.Stop()
+		if playbackCanceled(url) {
+			return fmt.Errorf("playback canceled")
+		}
+		if waitErr != nil {
+			return waitErr
+		}
+		return copyErr
+	}
+
 	closeErr := stdin.Close()
 	waitErr := cmd.Wait()
 	clearUnixCmd(cmd)
@@ -443,12 +638,21 @@ func pausePlatformPlayback() error {
 	if isDirectALSA() {
 		return alsaPausePlayback()
 	}
+	// aplay：SIGSTOP 不释放 fd，必须杀掉子进程才算真让出设备
+	if p := activeMusicPipe(); p != nil {
+		p.Pause()
+		return nil
+	}
 	return signalUnixCmd(syscall.SIGSTOP)
 }
 
 func resumePlatformPlayback() error {
 	if isDirectALSA() {
 		return alsaResumePlayback()
+	}
+	if p := activeMusicPipe(); p != nil {
+		p.Resume()
+		return nil
 	}
 	return signalUnixCmd(syscall.SIGCONT)
 }

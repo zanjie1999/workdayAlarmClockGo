@@ -471,6 +471,46 @@ var (
 	alsaConfigOnce sync.Once
 )
 
+// alsaMusicStream 音乐播放这一条流的设备句柄。
+//
+// 暂停时要把整条流关掉、把设备让给别的程序（小智的 TTS、唤醒提示音都在同一张
+// 卡上开流，暂停但不断句柄时它们只会拿到 EBUSY）；恢复后按原来的采样率重新
+// 打开。关句柄必须等当前这块 writei 写完，否则会写到已经释放的句柄上，所以写
+// 和关都放在这把锁下面。
+//
+// 每条流一个实例：切歌时新旧两条流可能短暂重叠，句柄不能共用。
+type alsaMusicStream struct {
+	mu   sync.Mutex
+	pcm  *C.wa_alsa_pcm
+	rate int
+	ch   int
+}
+
+var (
+	alsaMusicRegMu  sync.Mutex
+	alsaActiveMusic *alsaMusicStream
+)
+
+func setActiveMusic(m *alsaMusicStream) {
+	alsaMusicRegMu.Lock()
+	alsaActiveMusic = m
+	alsaMusicRegMu.Unlock()
+}
+
+func clearActiveMusic(m *alsaMusicStream) {
+	alsaMusicRegMu.Lock()
+	if alsaActiveMusic == m {
+		alsaActiveMusic = nil
+	}
+	alsaMusicRegMu.Unlock()
+}
+
+func activeMusic() *alsaMusicStream {
+	alsaMusicRegMu.Lock()
+	defer alsaMusicRegMu.Unlock()
+	return alsaActiveMusic
+}
+
 func ensureALSAConfig() {
 	alsaConfigOnce.Do(func() {
 		if os.Getenv("ALSA_CONFIG_PATH") != "" {
@@ -554,22 +594,14 @@ func alsaPlayURL(url string) error {
 	}
 	SetPCMRate(decoder.SampleRate())
 
-	pcm, err := openALSAPCM(decoder.SampleRate(), 2)
-	if err != nil {
+	music := &alsaMusicStream{rate: decoder.SampleRate(), ch: 2}
+	if err := music.ensure(); err != nil {
 		return err
 	}
-	alsaPCMmu.Lock()
-	alsaCurrentPCM = pcm
-	alsaPCMmu.Unlock()
+	setActiveMusic(music)
 	completed := false
-	defer func() {
-		alsaPCMmu.Lock()
-		if alsaCurrentPCM == pcm {
-			alsaCurrentPCM = nil
-		}
-		alsaPCMmu.Unlock()
-		C.wa_alsa_close(pcm, C.int(boolInt(completed)))
-	}()
+	defer func() { music.release(completed) }()
+	defer clearActiveMusic(music)
 
 	readBuffer := make([]byte, 64*1024)
 	pending := make([]byte, 0, 4)
@@ -581,6 +613,12 @@ func alsaPlayURL(url string) error {
 	eq.SetSampleRate(decoder.SampleRate())
 	ResetEQState()
 	for {
+		// 暂停就先把设备让出去：只停写不关句柄的话，这条流照样独占着声卡，
+		// 小智的 TTS 和唤醒提示音都打不开。解码器位置留在内存里，恢复后
+		// 接着写同一块，不需要重新 seek。
+		if IsPaused && !playbackCanceled(url) {
+			music.release(false)
+		}
 		for IsPaused && !playbackCanceled(url) {
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -595,7 +633,7 @@ func alsaPlayURL(url string) error {
 			if len(pending) == 0 {
 				aligned := n / 4 * 4
 				if aligned > 0 {
-					if err := alsaWritePCM(pcm, eq, readBuffer[:aligned], 4); err != nil {
+					if err := music.writeBlock(url, eq, readBuffer[:aligned], 4); err != nil {
 						return err
 					}
 				}
@@ -604,7 +642,7 @@ func alsaPlayURL(url string) error {
 				pending = append(pending, readBuffer[:n]...)
 				aligned := len(pending) / 4 * 4
 				if aligned > 0 {
-					if err := alsaWritePCM(pcm, eq, pending[:aligned], 4); err != nil {
+					if err := music.writeBlock(url, eq, pending[:aligned], 4); err != nil {
 						return err
 					}
 					pending = append(pending[:0], pending[aligned:]...)
@@ -744,13 +782,70 @@ func alsaPlayPCMStream(r io.Reader, rate, channels int, remoteAddr string) error
 	}
 }
 
-// alsaQueuedBytes 返回声卡侧当前排队的字节数，查不到就按缓冲满来估。
-// alsaWritePCM 把一块按帧对齐的 PCM 过完 EQ 再交给声卡。
+// ensure 确保这条流拿到设备；每首歌开始时调一次。
+func (m *alsaMusicStream) ensure() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ensureLocked()
+}
+
+// ensureLocked 暂停期间句柄是 nil，恢复后按原来的采样率/声道数重新打开。
+// 调用方必须持有 m.mu。
+func (m *alsaMusicStream) ensureLocked() error {
+	if m.pcm != nil {
+		return nil
+	}
+	pcm, err := openALSAPCM(m.rate, m.ch)
+	if err != nil {
+		return err
+	}
+	m.pcm = pcm
+	alsaPCMmu.Lock()
+	alsaCurrentPCM = pcm
+	alsaPCMmu.Unlock()
+	return nil
+}
+
+// release 把设备让出去。暂停、切歌、结束都走这里；
+// drain 为 true 时先把声卡缓冲里剩下的音频播完再关。
+func (m *alsaMusicStream) release(drain bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pcm := m.pcm
+	if pcm == nil {
+		return
+	}
+	m.pcm = nil
+	alsaPCMmu.Lock()
+	if alsaCurrentPCM == pcm {
+		alsaCurrentPCM = nil
+	}
+	alsaPCMmu.Unlock()
+	C.wa_alsa_close(pcm, C.int(boolInt(drain)))
+}
+
+// writeBlock 把一块按帧对齐的 PCM 过完 EQ 再交给声卡。
 // 调用方保证 len(data) 是 frameBytes 的整数倍且非 0。
-func alsaWritePCM(pcm *C.wa_alsa_pcm, eq *EQ, data []byte, frameBytes int) error {
+//
+// 暂停期间这一块会一直卡在锁里等，不会被丢掉：恢复后设备拿回来接着写，
+// 听感上是"从暂停那一刻继续"，而不是跳掉一小段。
+func (m *alsaMusicStream) writeBlock(url string, eq *EQ, data []byte, frameBytes int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for IsPaused && !playbackCanceled(url) {
+		m.mu.Unlock()
+		time.Sleep(50 * time.Millisecond)
+		m.mu.Lock()
+	}
+	if playbackCanceled(url) {
+		return fmt.Errorf("playback canceled")
+	}
+	if err := m.ensureLocked(); err != nil {
+		return err
+	}
 	eq.Process(data)
 	frames := C.ulong(len(data) / frameBytes)
-	written := C.wa_alsa_write(pcm, unsafe.Pointer(&data[0]), frames)
+	written := C.wa_alsa_write(m.pcm, unsafe.Pointer(&data[0]), frames)
 	if written < 0 {
 		return fmt.Errorf("alsa write: %s", C.GoString(C.wa_alsa_error(C.long(written))))
 	}
@@ -759,6 +854,7 @@ func alsaWritePCM(pcm *C.wa_alsa_pcm, eq *EQ, data []byte, frameBytes int) error
 	return nil
 }
 
+// alsaQueuedBytes 返回声卡侧当前排队的字节数，查不到就按缓冲满来估。
 func alsaQueuedBytes(pcm *C.wa_alsa_pcm, frameBytes, rate int) int64 {
 	delay := C.wa_alsa_delay(pcm)
 	if delay < 0 {
@@ -880,7 +976,12 @@ func alsaCancelPlayback() {
 	}
 }
 
+// alsaPausePlayback 暂停即让出设备。光停写不关句柄的话，这条流仍然独占着
+// 声卡，小智的 TTS 只会拿到 EBUSY——这正是一暂停就发不出声的原因。
 func alsaPausePlayback() error {
+	if m := activeMusic(); m != nil {
+		m.release(false)
+	}
 	return nil
 }
 
