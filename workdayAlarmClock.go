@@ -353,6 +353,8 @@ func main() {
 	}
 	conf.Init()
 	command.SetAIHandlers(xiaozhi.Wake, xiaozhi.Stop)
+	// 播放器一开始放歌就通知小智：这轮对话到此为止
+	player.SetPlaybackStartHook(xiaozhi.OnPlaybackStart)
 	// 自动更新初始化
 	// 版本号给 command 里的状态查询用
 	conf.Version = VERSION

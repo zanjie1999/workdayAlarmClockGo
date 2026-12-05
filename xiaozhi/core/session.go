@@ -93,6 +93,8 @@ type Options struct {
 	ClientID string
 	// Interrupt 播报中收到唤醒（或按键打断）时发信号；nil 表示不支持打断
 	Interrupt <-chan struct{}
+	// EndRound 收到信号就结束这一轮：正在听立刻停，正在说等这句说完；nil 表示不关心
+	EndRound <-chan struct{}
 	// TalkInterrupt 播报中检测到有人说话（音量突增）就打断
 	TalkInterrupt bool
 }
@@ -252,6 +254,11 @@ func Run(ctx context.Context, opt Options, deps Deps) error {
 			// 播报中又喊了唤醒词：丢掉正在说的话，立刻重新听
 			s.logf("被打断，重新开始听")
 			if stop, runErr := s.handle(SigInterrupt{}); stop {
+				return runErr
+			}
+		case <-opt.EndRound:
+			// 播放器开始放歌了，这轮对话到此为止
+			if stop, runErr := s.endRoundOnPlayback(); stop {
 				return runErr
 			}
 		}
@@ -446,6 +453,20 @@ func (s *session) downloadRate() int {
 		return int(v)
 	}
 	return DefaultDownloadRate
+}
+
+// endRoundOnPlayback 播放器开始播放，这轮对话收场。
+// 正在听（没有播报要等）直接停；正在想/正在说就等这句说完，别把话掐断。
+func (s *session) endRoundOnPlayback() (bool, error) {
+	switch s.state {
+	case StateListening:
+		s.logf("开始播放，停止本轮对话")
+		return s.handle(SigStop{Reason: "开始播放"})
+	case StateThinking, StateSpeaking:
+		s.logf("开始播放，本轮说完就收场")
+		s.stopAfterTurn = true
+	}
+	return false, nil
 }
 
 // handle 执行一次迁移。返回 stop=true 表示会话结束。

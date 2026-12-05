@@ -116,16 +116,6 @@ func Parse(raw string) (string, bool) {
 	return "", false
 }
 
-// EndsConversation 这条命令执行完，这轮对话就该收场、不再续听。
-// 只有"开始/切换播放"这一类算；暂停、音量、闹钟都是可能连着操作的。
-func EndsConversation(cmd string) bool {
-	switch strings.ToLower(strings.TrimSpace(strings.SplitN(cmd, " ", 2)[0])) {
-	case "1key", "playmusic", "playlist", "play", "resume", "next", "prev", "ai", "aistop":
-		return true
-	}
-	return false
-}
-
 // normalizeAlarmTime 归一化成 4 位 HHmm，顺手吃掉 07:30 这种写法。
 func normalizeAlarmTime(s string) (string, bool) {
 	digits := strings.NewReplacer(":", "", "：", "").Replace(s)

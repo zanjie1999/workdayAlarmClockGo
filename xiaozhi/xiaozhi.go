@@ -32,6 +32,8 @@ var (
 	trigger chan struct{}
 	// interruptCh 会话中的打断信号；Trigger 在会话进行时往这里发
 	interruptCh chan struct{}
+	// endRound 当前这轮的"收场"信号，播放器一开始放歌就往里发
+	endRound chan struct{}
 	// sessionActive 当前是否有一轮对话在跑，唤醒进来时据此决定是"开始"还是"打断"
 	sessionActive atomic.Bool
 	// pendingChime 唤醒后还欠一声「咚叮」。音乐在唤醒时通常还占着声卡，
@@ -194,6 +196,26 @@ func HandleStopKey() bool {
 		return false
 	}
 	return Wake()
+}
+
+// OnPlaybackStart 播放器开始播放任何地址时调用（PlayUrl / 继续播放）：
+// 这一轮对话到此为止，正在听的要直接停下来，别等静默超时。
+// 不在会话里就什么都不做。
+func OnPlaybackStart() {
+	if !sessionActive.Load() {
+		return
+	}
+	mu.Lock()
+	ch := endRound
+	mu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+		// 已经排着一个收场信号了，不重复排队
+	}
 }
 
 // Stop 停止后台会话，可重复调用。
@@ -518,13 +540,27 @@ func runOnce(ctx context.Context, opts Options, endpoint core.Endpoint, interrup
 		if paused && !player.IsStop {
 			player.Resume()
 		}
-		// 会话结束，把 ECHO 行还给正在播的歌名（没在播就什么都不发）
-		echoNowPlaying()
+		// 会话结束，把 ECHO 行还给正在播的歌名
+		app.Send("ECHO " + player.NowPlaying)
 	}()
 	defer audio.Close()
 
 	sessionActive.Store(true)
 	defer sessionActive.Store(false)
+
+	// 这一轮专属的收场通道：播放器开始放歌（任何地址）就发一下，
+	// 正在听直接停、正在说等这句说完。通道跟着会话走，不会串到下一轮去。
+	endCh := make(chan struct{}, 1)
+	mu.Lock()
+	endRound = endCh
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		if endRound == endCh {
+			endRound = nil
+		}
+		mu.Unlock()
+	}()
 
 	update(func(st *Status) { st.Backend = audio.Backend() })
 
@@ -567,6 +603,7 @@ func runOnce(ctx context.Context, opts Options, endpoint core.Endpoint, interrup
 		DeviceID:         opts.Cfg.DeviceMac,
 		ClientID:         opts.Cfg.ClientId,
 		Interrupt:        interrupt,
+		EndRound:         endCh,
 		TalkInterrupt:    opts.Cfg.TalkInterrupt,
 	}, deps)
 }
@@ -584,18 +621,6 @@ func echoText(kind, text string) {
 		app.Send("ECHO 你：" + line)
 	case "tts":
 		app.Send("ECHO " + line)
-	}
-}
-
-// echoNowPlaying 把 ECHO 行还给正在播的歌名。
-// ws 一断，一轮会话就走到头，之前被暂停的音乐也跟着恢复，
-// 那行还停在最后一句对话文本上，得刷回歌名。没在播就什么都不发。
-func echoNowPlaying() {
-	if player.IsStop {
-		return
-	}
-	if name := strings.TrimSpace(player.NowPlaying); name != "" {
-		app.Send("ECHO " + name)
 	}
 }
 

@@ -92,11 +92,8 @@ func (deviceTools) Call(name string, args json.RawMessage) (core.ToolResult, err
 		if !ok {
 			return core.ToolResult{}, errors.New("不支持的播放器命令：" + a.Command)
 		}
-		// 点歌这类命令执行完这轮就收场，别让麦克风一直开着
-		return core.ToolResult{
-			Text:    command.Run(cmd),
-			EndTurn: command.EndsConversation(cmd),
-		}, nil
+		// 这轮要不要收场由播放器说了算：一开始放歌就会通知 xiaozhi 收场
+		return core.ToolResult{Text: command.Run(cmd)}, nil
 	case toolStatus:
 		return core.ToolResult{Text: command.Status()}, nil
 	}

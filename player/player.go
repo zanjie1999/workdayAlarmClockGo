@@ -59,7 +59,20 @@ var (
 	ShellPlayer = ""
 	PrevRdmFlag = false
 	SkipAlarm   = 0
+
+	// playbackStartHook 播放器开始出声时的回调，由小智注册（player 不能反向依赖它）
+	playbackStartHook func()
 )
+
+// SetPlaybackStartHook 注册"开始播放"回调，传 nil 取消。
+func SetPlaybackStartHook(fn func()) { playbackStartHook = fn }
+
+// notifyPlaybackStart 告诉外面播放器开始出声了。
+func notifyPlaybackStart() {
+	if playbackStartHook != nil {
+		playbackStartHook()
+	}
+}
 
 // InitDefaultShellPlayer resolves the local command-line player. It is kept
 // out of package initialization so Android app mode never calls exec.LookPath.
@@ -370,6 +383,8 @@ func PlayUrl(url string) {
 	PrevId = NowId
 	PrevUrl = NowUrl
 	NowUrl = url
+	// 一开始播就把消息发出去：小智那边的这一轮要立刻收场、把声卡让出来
+	notifyPlaybackStart()
 	if conf.IsApp {
 		app.PlayUrl(url)
 	} else {
@@ -507,6 +522,8 @@ func Resume() {
 	}
 	IsPaused = false
 	noteResume()
+	// 继续播放也是"开始出声"，同样把这一轮收掉
+	notifyPlaybackStart()
 	if conf.AppProto() {
 		app.Send("RESUME")
 	}

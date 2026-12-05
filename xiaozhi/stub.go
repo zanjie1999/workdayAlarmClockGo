@@ -38,6 +38,9 @@ func Wake() bool {
 // HandleStopKey 非 Linux 形态不接管 stop 键。
 func HandleStopKey() bool { return false }
 
+// OnPlaybackStart 非 Linux 形态的小智不在本地跑，用不上。
+func OnPlaybackStart() {}
+
 // CheckActivation 直接返回不可用。
 func CheckActivation(context.Context, Options) (ActivationResult, error) {
 	return ActivationResult{}, ErrUnavailable
