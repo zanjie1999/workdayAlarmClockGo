@@ -246,6 +246,9 @@ func smartTrigger() bool {
 //   - 正在对话：开着「触发智能启停」时聆听=结束、其他状态=打断，否则打断
 //   - 没在对话且没放音乐：开始一轮（后台没跑就先拉起来）
 //   - 正在放音乐：返回 false，交给原来的 stop 逻辑
+//
+// 闹钟结束后的天气播报期间 IsStop 也是 true（播放循环靠 IsPlayWeather 放行），
+// 但那会儿确实在出声，按键应当是"停止"而不是唤醒小智。
 func HandleStopKey() bool {
 	if !conf.Cfg.Xiaozhi.Enabled {
 		return false
@@ -253,7 +256,7 @@ func HandleStopKey() bool {
 	if sessionActive.Load() {
 		return Wake()
 	}
-	if !player.IsStop {
+	if !player.IsStop || player.IsPlayWeather {
 		return false
 	}
 	return Wake()

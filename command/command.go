@@ -203,7 +203,8 @@ func isHTTPURL(url string) bool {
 func Run(cmd string) string {
 	switch cmd {
 	case "stop":
-		if player.IsStop && aiWake != nil && aiWake() {
+		// 天气播报期间 IsStop 也是 true，但那会儿确实在出声，该停天气不是唤醒小智
+		if player.IsStop && !player.IsPlayWeather && aiWake != nil && aiWake() {
 			return "已唤醒小智"
 		}
 		player.Stop()
