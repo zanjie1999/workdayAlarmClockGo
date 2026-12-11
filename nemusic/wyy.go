@@ -42,6 +42,9 @@ const (
 	wyySongApi = "https://music.163.com/weapi/song/enhance/player/url/v1"
 	// 收藏（加入我喜欢的音乐）接口
 	wyySongLikeApi = "https://music.163.com/weapi/song/like"
+	// 搜索接口，一次尽量多要，接口给多少收多少
+	wyySearchApi   = "http://music.163.com/api/search/get"
+	wyySearchLimit = 100
 	// 私人FM走客户端的eapi链路，带PC客户端标识时一次返回3首
 	wyyFMApi           = "https://interface.music.163.com/eapi/v1/radio/get"
 	wyyFMPath          = "/api/v1/radio/get"
@@ -261,6 +264,63 @@ func wyyFMPlayList() ([]string, []string, error) {
 		return nil, nil, fmt.Errorf("私人FM接口返回的歌曲 id 无效")
 	}
 	return ids, names, nil
+}
+
+// wyySearch 搜索歌曲，取第一页，歌名带上歌手方便在屏幕上区分同名歌曲
+func wyySearch(keyword string) ([]string, []string, error) {
+	req := httpme.Httpme()
+	req.SetTimeout(10)
+	defer req.Close()
+	target := wyySearchApi + "?s=" + url.QueryEscape(keyword) + "&type=1&offset=0&limit=" +
+		strconv.Itoa(wyySearchLimit) + "&total=true"
+	resp, err := req.Get(target, httpme.Header{
+		"Referer": "https://music.163.com/",
+		"Cookie":  conf.Cfg.Cookie,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("请求搜索接口出错: %w", err)
+	}
+	var j wyySearchResponse
+	if err := resp.Json(&j); err != nil {
+		text := resp.Text()
+		if len(text) > 200 {
+			text = text[:200]
+		}
+		return nil, nil, fmt.Errorf("搜索返回解析失败: %v, 内容: %s", err, text)
+	}
+	if j.Code != 200 {
+		return nil, nil, fmt.Errorf("搜索接口返回异常: %d", j.Code)
+	}
+	ids := make([]string, 0, len(j.Result.Songs))
+	names := make([]string, 0, len(j.Result.Songs))
+	for _, s := range j.Result.Songs {
+		if s.ID <= 0 {
+			continue
+		}
+		ids = append(ids, strconv.FormatInt(int64(s.ID), 10))
+		singers := make([]string, 0, len(s.Artists))
+		for _, a := range s.Artists {
+			singers = append(singers, a.Name)
+		}
+		names = append(names, songLabel(s.Name, singers))
+	}
+	if len(ids) == 0 {
+		return nil, nil, fmt.Errorf("没有搜到歌曲")
+	}
+	return ids, names, nil
+}
+
+type wyySearchResponse struct {
+	Code   int `json:"code"`
+	Result struct {
+		Songs []struct {
+			ID      flexInt64 `json:"id"`
+			Name    string    `json:"name"`
+			Artists []struct {
+				Name string `json:"name"`
+			} `json:"artists"`
+		} `json:"songs"`
+	} `json:"result"`
 }
 
 // RefreshCookie 调 eapi 刷新网易云登录态，成功后合并 Cookie 并写回配置。
@@ -501,6 +561,11 @@ func (neteaseSource) PlayList(id string) ([]string, []string, string, bool) {
 		return cached, nil, "缓存", true
 	}
 	return []string{}, nil, "无法播放", false
+}
+
+// Search 搜索歌曲，取第一页
+func (neteaseSource) Search(keyword string) ([]string, []string, error) {
+	return wyySearch(keyword)
 }
 
 // SongName 查歌名。查不到返回空串而不是错误，调用方据此退回老文案

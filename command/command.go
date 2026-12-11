@@ -41,6 +41,7 @@ const (
 	maxIDLength         = 64
 	maxURLLength        = 2048
 	maxAlarmTypesLength = 64
+	maxKeywordLength    = 64
 )
 
 // Parse 校验并归一化一条语音命令。第二个返回值 false 表示不认识，不下发。
@@ -99,6 +100,14 @@ func Parse(raw string) (string, bool) {
 		}
 		return "play " + parts[1], true
 
+	case "search":
+		// 关键词是模型给的任意文本，只限长度、挡掉控制字符，剩下原样交给搜索接口
+		keyword, ok := normalizeKeyword(strings.Join(parts[1:], " "))
+		if !ok {
+			return "", false
+		}
+		return "search " + keyword, true
+
 	case "alarmadd", "alarmdel":
 		if len(parts) != 3 {
 			return "", false
@@ -137,6 +146,20 @@ func normalizeAlarmTypes(s string) (string, bool) {
 	}
 	for _, c := range s {
 		if (c < '0' || c > '9') && c != ',' {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+// normalizeKeyword 搜索关键词：空、超长、带控制字符都不收
+func normalizeKeyword(s string) (string, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" || len([]rune(s)) > maxKeywordLength {
+		return "", false
+	}
+	for _, c := range s {
+		if c < 0x20 || c == 0x7f {
 			return "", false
 		}
 	}
@@ -257,6 +280,10 @@ func Run(cmd string) string {
 	case strings.HasPrefix(cmd, "playmusic "):
 		player.PlayNeMusic(cmd[10:], false)
 		return "开始播放歌曲"
+	case strings.HasPrefix(cmd, "search "):
+		out := player.PlaySearch(cmd[7:])
+		fmt.Println(out)
+		return out
 	case strings.HasPrefix(cmd, "stop "):
 		minF, err := strconv.ParseFloat(cmd[5:], 64)
 		if err != nil {

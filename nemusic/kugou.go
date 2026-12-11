@@ -31,7 +31,10 @@ import (
 const (
 	// mobilecdn.kugou.com 的证书对不上，换成同样可用且证书正常的新域名
 	kugouSongAPI = "https://mobileservice.kugou.com/api/v3/special/song"
-	kugouReferer = "https://www.kugou.com/"
+	// 搜索接口，一次尽量多要，接口自己会截到三十几首
+	kugouSearchAPI   = "https://mobileservice.kugou.com/api/v3/search/song"
+	kugouSearchLimit = 100
+	kugouReferer     = "https://www.kugou.com/"
 	// kg_mid 是客户端的设备标识，随便一个 32 位 hex 即可
 	kugouDefaultMid = "2b1a8f4c9d3e7a6b5c4d3e2f1a0b9c8d"
 
@@ -547,6 +550,57 @@ func kugouBackupURLs(raw json.RawMessage) []string {
 		return nil
 	}
 	return urls
+}
+
+// kugouSearch 搜索歌曲，取第一页。filename 就是"歌手 - 歌名"，直接用作显示名
+func kugouSearch(keyword string) ([]string, []string, error) {
+	target := kugouSearchAPI + "?keyword=" + url.QueryEscape(keyword) + "&page=1&pagesize=" +
+		strconv.Itoa(kugouSearchLimit) + "&plat=0&version=9108&appid=1005&clientver=9108&mid=" +
+		url.QueryEscape(kugouCookieMid(conf.Cfg.Cookie))
+	var j kugouSearchResp
+	if err := kugouGet(target, &j); err != nil {
+		return nil, nil, err
+	}
+	if j.Status != 1 {
+		return nil, nil, fmt.Errorf("搜索接口返回异常: status=%d", j.Status)
+	}
+	ids := make([]string, 0, len(j.Data.Info))
+	names := make([]string, 0, len(j.Data.Info))
+	for _, s := range j.Data.Info {
+		if s.Hash == "" {
+			continue
+		}
+		// filename 一般就是"歌手 - 歌名"，没有再用歌名和歌手拼一份
+		name := s.Filename
+		if name == "" {
+			name = songLabel(s.SongName, []string{s.SingerName})
+		}
+		ids = append(ids, kugouSongID(s.Hash, int64(s.AlbumID)))
+		names = append(names, name)
+	}
+	if len(ids) == 0 {
+		return nil, nil, fmt.Errorf("没有搜到歌曲")
+	}
+	return ids, names, nil
+}
+
+// kugouSearchResp 搜索接口返回，歌曲在 data.info 里
+type kugouSearchResp struct {
+	Status int `json:"status"`
+	Data   struct {
+		Info []struct {
+			Hash       string    `json:"hash"`
+			AlbumID    flexInt64 `json:"album_id"`
+			Filename   string    `json:"filename"`
+			SongName   string    `json:"songname"`
+			SingerName string    `json:"singername"`
+		} `json:"info"`
+	} `json:"data"`
+}
+
+// Search 搜索歌曲，取第一页
+func (kugouSource) Search(keyword string) ([]string, []string, error) {
+	return kugouSearch(keyword)
 }
 
 func (kugouSource) PlayList(id string) ([]string, []string, string, bool) {

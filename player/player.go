@@ -340,6 +340,44 @@ func PlayNeMusicList(ids []string, id string, random bool) {
 	Next()
 }
 
+// 搜索歌曲并播放：第一页结果整个塞进播放列表，从第一首开始放，
+// 前面几首要是 VIP 没版权，Next() 拿不到地址会自己顺延到下一首
+func PlaySearch(keyword string) string {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return "搜索关键词为空"
+	}
+	ids, names, err := nemusic.SearchSongs(keyword)
+	if err != nil {
+		log.Println("搜索歌曲出错", keyword, err)
+		return "搜索失败: " + err.Error()
+	}
+	if len(ids) == 0 {
+		return "没有搜到歌曲"
+	}
+	// 搜索结果按顺序播，不做单曲循环也不走私人FM续播
+	PrevRdmFlag = false
+	LoopMode = false
+	clearFM()
+	PlayListId = ""
+	PlayList = ids
+	// 名字列表和 id 列表对不齐就整批不填，回退到单独查歌名
+	if len(names) == len(ids) {
+		PlayNames = names
+	} else {
+		PlayNames = nil
+	}
+	Next()
+	// 前面几首可能都因为 VIP/没版权拿不到地址，播到的是第几首以播放器的状态为准
+	if NowPlaying != "" {
+		return "开始播放 " + NowPlaying
+	}
+	if IsStop {
+		return "搜索结果都放不了"
+	}
+	return "开始播放搜索结果"
+}
+
 // 播放歌曲
 func PlayNeMusic(id string, loopMode bool) {
 	// 在播放任意歌单后，按上一首来随机

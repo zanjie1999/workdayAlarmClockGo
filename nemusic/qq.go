@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"workdayAlarmClock/conf"
 
@@ -24,7 +25,10 @@ const (
 	qqPlaylistAPI = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg"
 	// 播放地址 vkey 接口
 	qqMusicuAPI = "https://u.y.qq.com/cgi-bin/musicu.fcg"
-	qqReferer   = "https://y.qq.com/"
+	// 搜索接口，一次尽量多要。n 给到 100 接口直接返回错误，60 以上都只给60首
+	qqSearchAPI   = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp"
+	qqSearchLimit = 90
+	qqReferer     = "https://y.qq.com/"
 	// vkey 接口要求带 guid，固定值即可
 	qqGUID = "10000"
 )
@@ -144,6 +148,67 @@ func qqSongURL(mid, quality, uin string) (string, error) {
 		sip = j.Req0.Data.Sip[0]
 	}
 	return sip + item.Purl, nil
+}
+
+// qqSearch 搜索歌曲，取第一页，歌名带上歌手方便在屏幕上区分同名歌曲
+func qqSearch(keyword string) ([]string, []string, error) {
+	target := qqSearchAPI + "?w=" + url.QueryEscape(keyword) + "&p=1&n=" + strconv.Itoa(qqSearchLimit) +
+		"&format=json&cr=1&t=0"
+	resp, err := httpme.Httpme().GetStream(target, httpme.Header{
+		"Referer": qqReferer,
+		"Cookie":  conf.Cfg.Cookie,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("请求搜索接口出错: %w", err)
+	}
+	defer resp.R.Body.Close()
+	if resp.R.StatusCode != http.StatusOK {
+		return nil, nil, fmt.Errorf("搜索接口状态异常: %s", resp.R.Status)
+	}
+	var j qqSearchResp
+	if err := json.NewDecoder(resp.R.Body).Decode(&j); err != nil {
+		return nil, nil, fmt.Errorf("搜索返回解析失败: %w", err)
+	}
+	if j.Code != 0 {
+		return nil, nil, fmt.Errorf("搜索接口返回异常: %d", j.Code)
+	}
+	ids := make([]string, 0, len(j.Data.Song.List))
+	names := make([]string, 0, len(j.Data.Song.List))
+	for _, s := range j.Data.Song.List {
+		if s.SongMid == "" {
+			continue
+		}
+		singers := make([]string, 0, len(s.Singer))
+		for _, a := range s.Singer {
+			singers = append(singers, a.Name)
+		}
+		ids = append(ids, s.SongMid)
+		names = append(names, songLabel(s.SongName, singers))
+	}
+	if len(ids) == 0 {
+		return nil, nil, fmt.Errorf("没有搜到歌曲")
+	}
+	return ids, names, nil
+}
+
+type qqSearchResp struct {
+	Code int `json:"code"`
+	Data struct {
+		Song struct {
+			List []struct {
+				SongMid  string `json:"songmid"`
+				SongName string `json:"songname"`
+				Singer   []struct {
+					Name string `json:"name"`
+				} `json:"singer"`
+			} `json:"list"`
+		} `json:"song"`
+	} `json:"data"`
+}
+
+// Search 搜索歌曲，取第一页
+func (qqSource) Search(keyword string) ([]string, []string, error) {
+	return qqSearch(keyword)
 }
 
 func (qqSource) PlayList(id string) ([]string, []string, string, bool) {

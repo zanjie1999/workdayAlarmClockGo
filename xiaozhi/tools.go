@@ -21,6 +21,7 @@ const toolPlayerDesc = `控制本机的音乐播放器和闹钟，优先使用�
 播放默认歌单：1key
 播放歌曲：playmusic {歌曲id}
 收到明确的歌曲id时直接执行 playmusic {歌曲id}，不要先查询或搜索歌曲信息，接口不互通
+搜索播放：search {关键词}（用户只说歌名或歌手、没有给歌曲id时用它）
 播放歌单：playlist {歌单id}
 播放链接：play {音频url}
 暂停播放：pause
@@ -61,7 +62,7 @@ func (deviceTools) Tools() []core.Tool {
 				"properties": map[string]any{
 					"command": map[string]any{
 						"type":        "string",
-						"description": "完整命令原文，例如 1key、playmusic 1234、ai、aistop、stop 30、vol 40、alarmlist、alarmadd 0730 1,6",
+						"description": "完整命令原文，例如 1key、playmusic 1234、search 晴天、ai、aistop、stop 30、vol 40、alarmlist、alarmadd 0730 1,6",
 					},
 				},
 				"required": []string{"command"},

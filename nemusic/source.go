@@ -45,6 +45,25 @@ type FMProvider interface {
 	FMPlayList() (ids []string, names []string, err error)
 }
 
+// Searcher 可选能力：按关键词搜索歌曲，返回第一页结果的 id 和歌名。
+// 两个列表同下标一一对应，播放端整页塞进播放列表，第一首放不了会自己顺延。
+type Searcher interface {
+	Search(keyword string) (ids []string, names []string, err error)
+}
+
+// SearchSongs 在当前来源按关键词搜索第一页歌曲
+func SearchSongs(keyword string) ([]string, []string, error) {
+	keyword = strings.TrimSpace(keyword)
+	if keyword == "" {
+		return nil, nil, fmt.Errorf("搜索关键词为空")
+	}
+	s, ok := Current().(Searcher)
+	if !ok {
+		return nil, nil, fmt.Errorf("当前音乐来源不支持搜索")
+	}
+	return s.Search(keyword)
+}
+
 // Favoriter 可选能力：能把歌曲加进账号的默认收藏歌单。
 // 网易云是"xx喜欢的音乐"，QQ音乐和酷狗是"我喜欢"。
 // 酷狗加歌必须带歌名，所以名字一起传进来，用不上的平台忽略它就行。
@@ -113,6 +132,20 @@ func (v *flexInt64) UnmarshalJSON(b []byte) error {
 	}
 	*v = flexInt64(n)
 	return nil
+}
+
+// songLabel 拼"歌名 - 歌手"，多个歌手用/隔开，没有歌手就只留歌名
+func songLabel(name string, singers []string) string {
+	got := make([]string, 0, len(singers))
+	for _, s := range singers {
+		if s = strings.TrimSpace(s); s != "" {
+			got = append(got, s)
+		}
+	}
+	if len(got) == 0 {
+		return name
+	}
+	return name + " - " + strings.Join(got, "/")
 }
 
 // Current 当前配置的音乐来源，未知值回落网易云

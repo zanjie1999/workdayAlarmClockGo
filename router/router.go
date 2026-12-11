@@ -495,6 +495,17 @@ func Init(urlPrefix string) *gin.Engine {
 		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(s+js2home))
 	})
 
+	// 搜索歌曲并播放：第一页结果整个当播放列表，从第一首开始放
+	root.GET("/search", func(c *gin.Context) {
+		q := c.Query("q")
+		if strings.TrimSpace(q) == "" {
+			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>keyword is empty</h1>"+js2home))
+			return
+		}
+		msg := player.PlaySearch(q)
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>"+msg+"</h1>"+js2home))
+	})
+
 	root.GET("/vol", func(c *gin.Context) {
 		vol := c.Query("vol")
 		if vol == "" {
