@@ -18,6 +18,7 @@ import (
 	"workdayAlarmClock/alarm"
 	"workdayAlarmClock/app"
 	"workdayAlarmClock/conf"
+	"workdayAlarmClock/nemusic"
 	"workdayAlarmClock/player"
 )
 
@@ -59,7 +60,7 @@ func Parse(raw string) (string, bool) {
 	keyword := strings.ToLower(parts[0])
 
 	switch keyword {
-	case "1key", "pause", "resume", "volp", "volm", "next", "prev", "alarmlist", "nowplay", "ai", "aistop":
+	case "1key", "pause", "resume", "volp", "volm", "next", "prev", "alarmlist", "nowplay", "ai", "aistop", "like":
 		if len(parts) != 1 {
 			return "", false
 		}
@@ -264,6 +265,19 @@ func Run(cmd string) string {
 		out := "正在播放: " + player.NowPlaying
 		app.SendLocal(out)
 		return out
+	case "like":
+		// 收藏当前这首：没有正在播的歌（或放的是本地文件/链接）就没法收藏
+		id := player.NowId
+		if id == "" {
+			return "当前没有正在播放的歌曲"
+		}
+		if err := nemusic.Like(id, player.NowPlaying); err != nil {
+			return "收藏失败: " + err.Error()
+		}
+		if player.NowPlaying != "" {
+			return "已收藏 " + player.NowPlaying
+		}
+		return "已收藏"
 	}
 
 	switch {

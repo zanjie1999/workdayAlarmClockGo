@@ -258,7 +258,11 @@ func wyyFMPlayList() ([]string, []string, error) {
 			continue
 		}
 		ids = append(ids, strconv.FormatInt(int64(item.ID), 10))
-		names = append(names, item.Name)
+		singers := make([]string, 0, len(item.Artists))
+		for _, a := range item.Artists {
+			singers = append(singers, a.Name)
+		}
+		names = append(names, songLabel(item.Name, singers))
 	}
 	if len(ids) == 0 {
 		return nil, nil, fmt.Errorf("私人FM接口返回的歌曲 id 无效")
@@ -420,8 +424,11 @@ func mergeCookie(original string, updates map[string]string) string {
 type wyyFMResponse struct {
 	Code int `json:"code"`
 	Data []struct {
-		ID   flexInt64 `json:"id"`
-		Name string    `json:"name"`
+		ID      flexInt64 `json:"id"`
+		Name    string    `json:"name"`
+		Artists []struct {
+			Name string `json:"name"`
+		} `json:"artists"`
 	} `json:"data"`
 }
 
@@ -543,8 +550,8 @@ func (neteaseSource) MusicURL(id, quality string) (string, error) {
 	return wyySongURL(httpme.Httpme(), id, quality)
 }
 
-// Favorite 加入"我喜欢的音乐"，用不到歌名
-func (neteaseSource) Favorite(id, name string) error {
+// Like 加入"我喜欢的音乐"，用不到歌名
+func (neteaseSource) Like(id, name string) error {
 	return wyySongLike(id)
 }
 
@@ -568,7 +575,7 @@ func (neteaseSource) Search(keyword string) ([]string, []string, error) {
 	return wyySearch(keyword)
 }
 
-// SongName 查歌名。查不到返回空串而不是错误，调用方据此退回老文案
+// SongName 查歌名，拼成"歌手 - 歌名"。查不到返回空串而不是错误，调用方据此退回老文案
 func (neteaseSource) SongName(id string) (string, error) {
 	req := httpme.Httpme()
 	// 只等 3 秒：这个名字用来刷屏，卡住会拖慢切歌
@@ -589,7 +596,16 @@ func (neteaseSource) SongName(id string) (string, error) {
 	if len(j.Songs) == 0 {
 		return "", fmt.Errorf("接口没有返回歌曲信息")
 	}
-	return j.Songs[0].Name, nil
+	song := j.Songs[0]
+	artists := song.Artists
+	if len(artists) == 0 {
+		artists = song.Ar
+	}
+	singers := make([]string, 0, len(artists))
+	for _, a := range artists {
+		singers = append(singers, a.Name)
+	}
+	return songLabel(song.Name, singers), nil
 }
 
 // song/detail 的歌名在 songs[0].name，

@@ -78,15 +78,15 @@ func splitKugouID(id string) (hash, albumID string) {
 	return hash, albumID
 }
 
-// Favorite 把歌曲加进"我喜欢"。
+// Like 把歌曲加进"我喜欢"。
 // 酷狗加歌必须带歌名和专辑号，歌名从播放端传进来，专辑号在单曲 id 里
-func (kugouSource) Favorite(id, name string) error {
-	return kugouAddFavorite(id, name)
+func (kugouSource) Like(id, name string) error {
+	return kugouAddLike(id, name)
 }
 
-// kugouFavoriteListID 在"我的歌单"里找默认收藏歌单"我喜欢"，返回它的 listid。
+// kugouLikeListID 在"我的歌单"里找默认收藏歌单"我喜欢"，返回它的 listid。
 // 找不到就退回第一个歌单，保证收藏动作总有地方落地。
-func kugouFavoriteListID(userID, token string, auth kugouAuth) (string, error) {
+func kugouLikeListID(userID, token string, auth kugouAuth) (string, error) {
 	raw, code, err := kugouUserListRequest(token, userID, auth, 1, 200)
 	if err != nil {
 		return "", err
@@ -187,9 +187,9 @@ func kugouAddSongToList(auth kugouAuth, userID, token, listID, hash, albumID, na
 	return nil
 }
 
-// kugouAddFavorite 加收藏。token 和客户端身份都可能只对某一套有效，
+// kugouAddLike 加收藏。token 和客户端身份都可能只对某一套有效，
 // 和取歌单列表一样挨个试，能成功的组合就直接返回
-func kugouAddFavorite(id, name string) error {
+func kugouAddLike(id, name string) error {
 	hash, albumID := splitKugouID(id)
 	if hash == "" {
 		return fmt.Errorf("歌曲id无效")
@@ -206,7 +206,7 @@ func kugouAddFavorite(id, name string) error {
 	var lastErr error
 	for _, token := range tokens {
 		for _, auth := range kugouAuthOptions {
-			listID, err := kugouFavoriteListID(userID, token, auth)
+			listID, err := kugouLikeListID(userID, token, auth)
 			if err != nil {
 				lastErr = err
 				continue

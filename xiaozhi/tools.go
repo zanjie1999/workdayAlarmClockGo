@@ -39,6 +39,7 @@ const toolPlayerDesc = `控制本机的音乐播放器和闹钟，优先使用�
 添加闹钟：alarmadd {HHmm} {类型,类型}
 删除闹钟：alarmdel {HHmm} {类型,类型}（只删掉对得上的类型）
 查询正在播放：nowplay（返回一行json，格式 {"nowPlaying":"歌名"}，没在播时为空）
+收藏当前歌曲：like（把正在播的这首加进账号里"我喜欢"的歌单）
 闹钟时间用24小时制4位数字，例如0730
 闹钟类型用半角逗号分隔：1法定工作日 2法定休息日 3仅一次 4每天 5周日 6周一 7周二 8周三 9周四 10周五 11周六，4位数字表示某月某日如0101
 删除前先用alarmlist查一下，类型要和已有闹钟对得上才删`
@@ -62,7 +63,7 @@ func (deviceTools) Tools() []core.Tool {
 				"properties": map[string]any{
 					"command": map[string]any{
 						"type":        "string",
-						"description": "完整命令原文，例如 1key、playmusic 1234、search 晴天、ai、aistop、stop 30、vol 40、alarmlist、alarmadd 0730 1,6",
+						"description": "完整命令原文，例如 1key、playmusic 1234、search 晴天、like、ai、aistop、stop 30、vol 40、alarmlist、alarmadd 0730 1,6",
 					},
 				},
 				"required": []string{"command"},

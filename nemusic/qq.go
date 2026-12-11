@@ -237,6 +237,9 @@ type qqCDInfo struct {
 		SongList []struct {
 			SongMid  string `json:"songmid"`
 			SongName string `json:"songname"`
+			Singer   []struct {
+				Name string `json:"name"`
+			} `json:"singer"`
 		} `json:"songlist"`
 	} `json:"cdlist"`
 }
@@ -270,8 +273,12 @@ func qqPlayListIDs(id string) ([]string, []string, string, error) {
 		if s.SongMid == "" {
 			continue
 		}
+		singers := make([]string, 0, len(s.Singer))
+		for _, a := range s.Singer {
+			singers = append(singers, a.Name)
+		}
 		ids = append(ids, s.SongMid)
-		names = append(names, s.SongName)
+		names = append(names, songLabel(s.SongName, singers))
 	}
 	return ids, names, cd.DissName, nil
 }

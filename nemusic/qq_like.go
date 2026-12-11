@@ -138,13 +138,13 @@ func qqSongID(mid string) (int64, error) {
 	return j.Data[0].ID, nil
 }
 
-// Favorite 加入"我喜欢"
-func (qqSource) Favorite(id, name string) error {
-	return qqAddFavorite(id)
+// Like 加入"我喜欢"
+func (qqSource) Like(id, name string) error {
+	return qqAddLike(id)
 }
 
-// qqAddFavorite 把 songmid 对应的歌加进"我喜欢"（dirId=201）
-func qqAddFavorite(mid string) error {
+// qqAddLike 把 songmid 对应的歌加进"我喜欢"（dirId=201）
+func qqAddLike(mid string) error {
 	if mid == "" {
 		return fmt.Errorf("歌曲id为空")
 	}

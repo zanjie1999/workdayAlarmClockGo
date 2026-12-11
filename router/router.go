@@ -349,7 +349,7 @@ func Init(urlPrefix string) *gin.Engine {
 
 	// 收藏当前正在播放的歌曲，和其他播放控制一样是普通表单提交，
 	// 返回一段提示再自动返回上一页。本地文件/外部链接播放时没有歌曲 id
-	root.GET("/fav", func(c *gin.Context) {
+	root.GET("/like", func(c *gin.Context) {
 		id := player.NowId
 		if id == "" {
 			text := "当前没有正在播放的歌曲"
@@ -359,7 +359,7 @@ func Init(urlPrefix string) *gin.Engine {
 			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>"+text+"</h1>"+js2home))
 			return
 		}
-		if err := nemusic.Favorite(id, player.NowPlaying); err != nil {
+		if err := nemusic.Like(id, player.NowPlaying); err != nil {
 			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>收藏失败："+err.Error()+"</h1>"+js2home))
 			return
 		}
