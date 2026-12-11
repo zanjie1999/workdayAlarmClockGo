@@ -34,6 +34,8 @@ var (
 	interruptCh chan struct{}
 	// endRound 当前这轮的"收场"信号，播放器一开始放歌就往里发
 	endRound chan struct{}
+	// stopRound 当前这轮的"立刻结束"信号，智能启停在聆听时按结束走这里
+	stopRound chan struct{}
 	// sessionActive 当前是否有一轮对话在跑，唤醒进来时据此决定是"开始"还是"打断"
 	sessionActive atomic.Bool
 	// pendingChime 唤醒后还欠一声「咚叮」。音乐在唤醒时通常还占着声卡，
@@ -135,7 +137,8 @@ func Start(opts Options) error {
 }
 
 // Trigger 开始一轮对话；如果已经在对话中，就等同于打断。
-// 唤醒词命中、页面上点"开始对话"、设备上的 stop 键走的都是这里。
+// 唤醒词命中走的都是这里；页面上的 /ai 和设备上的 stop 键走 Wake，
+// 开着「触发智能启停」时由 Wake 按会话状态分流到结束或打断。
 // 后台没在跑（没启用）时返回 false，调用方应该先 Start。
 func Trigger() bool {
 	mu.Lock()
@@ -167,9 +170,13 @@ func Trigger() bool {
 }
 
 // Wake 开始一轮对话；会话中则打断。后台尚未运行时按当前配置启动。
+// 开了「触发智能启停」时改走 wakeSmart，按会话状态决定是开始、结束还是打断。
 func Wake() bool {
 	if !conf.Cfg.Xiaozhi.Enabled {
 		return false
+	}
+	if conf.Cfg.Xiaozhi.SmartTrigger {
+		return wakeSmart()
 	}
 	if Trigger() {
 		return true
@@ -181,8 +188,62 @@ func Wake() bool {
 	return Trigger()
 }
 
+// wakeSmart 「触发智能启停」下的手动触发：
+// 待机时开始一轮，聆听时结束这一轮，其他状态（思考中/播报中/握手中）打断。
+func wakeSmart() bool {
+	if smartTrigger() {
+		return true
+	}
+	if err := Start(Options{Cfg: conf.Cfg.Xiaozhi, Version: conf.Version}); err != nil {
+		log.Println("小智启动失败", err)
+		return false
+	}
+	return smartTrigger()
+}
+
+// smartTrigger 按当前会话状态决定动作；后台没在跑时返回 false，由调用方负责拉起。
+func smartTrigger() bool {
+	mu.Lock()
+	ch := trigger
+	intr := interruptCh
+	stopCh := stopRound
+	isRunning := running
+	mu.Unlock()
+	if !isRunning || ch == nil {
+		return false
+	}
+	if !sessionActive.Load() {
+		// 没有会话在跑：和原来一样开始一轮，同样有那声「咚叮」
+		pendingChime.Store(true)
+		select {
+		case ch <- struct{}{}:
+		default:
+			// 已经有一个待处理的触发了，不重复排队
+		}
+		return true
+	}
+	// 正在聆听：按键是"结束"，不是打断——这一轮到此为止
+	if Current().State == core.StateListening.String() {
+		if stopCh != nil {
+			select {
+			case stopCh <- struct{}{}:
+			default:
+			}
+		}
+		return true
+	}
+	// 其他状态（连接中/握手中/思考中/播报中）：打断，回到聆听
+	if intr != nil {
+		select {
+		case intr <- struct{}{}:
+		default:
+		}
+	}
+	return true
+}
+
 // HandleStopKey 设备上的 stop 键：没在放音乐时当小智的唤醒/打断键用。
-//   - 正在对话：打断（等同唤醒词）
+//   - 正在对话：开着「触发智能启停」时聆听=结束、其他状态=打断，否则打断
 //   - 没在对话且没放音乐：开始一轮（后台没跑就先拉起来）
 //   - 正在放音乐：返回 false，交给原来的 stop 逻辑
 func HandleStopKey() bool {
@@ -562,6 +623,20 @@ func runOnce(ctx context.Context, opts Options, endpoint core.Endpoint, interrup
 		mu.Unlock()
 	}()
 
+	// 这一轮专属的"立刻结束"通道：智能启停在聆听时按一下就走这里，
+	// 和播放器触发的收场分开——它不等这一句说完。
+	stopCh := make(chan struct{}, 1)
+	mu.Lock()
+	stopRound = stopCh
+	mu.Unlock()
+	defer func() {
+		mu.Lock()
+		if stopRound == stopCh {
+			stopRound = nil
+		}
+		mu.Unlock()
+	}()
+
 	update(func(st *Status) { st.Backend = audio.Backend() })
 
 	if opts.Cfg.PauseMedia && !player.IsStop && !player.IsPaused {
@@ -604,6 +679,7 @@ func runOnce(ctx context.Context, opts Options, endpoint core.Endpoint, interrup
 		ClientID:         opts.Cfg.ClientId,
 		Interrupt:        interrupt,
 		EndRound:         endCh,
+		StopRound:        stopCh,
 		TalkInterrupt:    opts.Cfg.TalkInterrupt,
 	}, deps)
 }

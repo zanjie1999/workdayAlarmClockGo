@@ -37,6 +37,10 @@ type XiaozhiSettings struct {
 	DisableWakeDuringPlayback bool `json:"disableWakeDuringPlayback"`
 	// TalkInterrupt 播报中检测到有人说话就打断，重新聆听
 	TalkInterrupt bool `json:"talkInterrupt"`
+	// SmartTrigger 触发智能启停：/ai、语音 ai、stop 键按会话状态决定动作——
+	// 待机时开始一轮，聆听时结束这一轮，其他状态打断。
+	// 不影响语音唤醒词那条路，它的行为始终是待机开始、会话中打断。
+	SmartTrigger bool `json:"smartTrigger"`
 }
 
 const (
@@ -68,6 +72,7 @@ func DefaultXiaozhi() XiaozhiSettings {
 		WakeEnabled:               false,
 		DisableWakeDuringPlayback: false,
 		TalkInterrupt:             false,
+		SmartTrigger:              false,
 	}
 }
 

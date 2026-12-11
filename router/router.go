@@ -347,6 +347,25 @@ func Init(urlPrefix string) *gin.Engine {
 		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>stop</h1>"+js2home))
 	})
 
+	// 收藏当前正在播放的歌曲，和其他播放控制一样是普通表单提交，
+	// 返回一段提示再自动返回上一页。本地文件/外部链接播放时没有歌曲 id
+	root.GET("/fav", func(c *gin.Context) {
+		id := player.NowId
+		if id == "" {
+			text := "当前没有正在播放的歌曲"
+			if player.NowUrl != "" {
+				text = "当前播放的是本地文件或外部链接，无法收藏"
+			}
+			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>"+text+"</h1>"+js2home))
+			return
+		}
+		if err := nemusic.Favorite(id, player.NowPlaying); err != nil {
+			c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>收藏失败："+err.Error()+"</h1>"+js2home))
+			return
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h1>收藏成功</h1>"+js2home))
+	})
+
 	root.GET("/play", func(c *gin.Context) {
 		url := c.Query("url")
 		if url == "" {
@@ -697,6 +716,9 @@ func Init(urlPrefix string) *gin.Engine {
 		if v := c.Query("talkInterrupt"); v != "" {
 			x.TalkInterrupt = queryBool(v)
 		}
+		if v := c.Query("smartTrigger"); v != "" {
+			x.SmartTrigger = queryBool(v)
+		}
 		if v := c.Query("autoContinue"); v != "" {
 			x.AutoContinue = queryBool(v)
 		}
@@ -757,7 +779,8 @@ func Init(urlPrefix string) *gin.Engine {
 		})
 	})
 
-	// 小智：手动触发。会话中=打断，待机=开始一轮；后台没跑时返回 false。
+	// 小智：手动触发。开着「触发智能启停」时按会话状态决定动作：
+	// 待机=开始一轮，聆听=结束这一轮，其他状态=打断；后台没跑时返回 false。
 	root.GET("/ai", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"ok": xiaozhi.Wake()})
 	})
@@ -974,10 +997,12 @@ func Init(urlPrefix string) *gin.Engine {
 			"batLevel":   string(batLevel),
 			"nowId":      player.NowId,
 			"nowPlaying": player.NowPlaying,
-			"volume":     player.NowVol,
-			"startUnix":  player.StartUnix,
-			"stopUnix":   player.StopUnix,
-			"skipAlarm":  player.SkipAlarm,
+			// 首页按当前平台拼正在播放歌曲的跳转链接
+			"musicApi":  conf.Cfg.MusicApi,
+			"volume":    player.NowVol,
+			"startUnix": player.StartUnix,
+			"stopUnix":  player.StopUnix,
+			"skipAlarm": player.SkipAlarm,
 			// 今天是不是工作日，法定节假日和调休已经算进去，闹钟按它决定响不响
 			"isWorkDay": conf.IsWorkDay,
 			// 当前是否运行在 Android App 里，index 页面据此显示不同按钮

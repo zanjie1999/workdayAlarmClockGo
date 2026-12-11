@@ -93,6 +93,8 @@ type Options struct {
 	ClientID string
 	// Interrupt 播报中收到唤醒（或按键打断）时发信号；nil 表示不支持打断
 	Interrupt <-chan struct{}
+	// StopRound 收到信号就立刻结束这一轮（待机则什么都不做）；nil 表示不支持
+	StopRound <-chan struct{}
 	// EndRound 收到信号就结束这一轮：正在听立刻停，正在说等这句说完；nil 表示不关心
 	EndRound <-chan struct{}
 	// TalkInterrupt 播报中检测到有人说话（音量突增）就打断
@@ -259,6 +261,12 @@ func Run(ctx context.Context, opt Options, deps Deps) error {
 		case <-opt.EndRound:
 			// 播放器开始放歌了，这轮对话到此为止
 			if stop, runErr := s.endRoundOnPlayback(); stop {
+				return runErr
+			}
+		case <-opt.StopRound:
+			// 外部要求立刻收场（如按键在聆听时结束这一轮）
+			s.logf("收到结束指令，结束本轮对话")
+			if stop, runErr := s.handle(SigStop{Reason: "手动结束"}); stop {
 				return runErr
 			}
 		}

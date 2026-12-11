@@ -121,6 +121,13 @@
                 </div>
             </div>
             <div class="ui-row">
+                <span class="ui-label">触发智能启停</span>
+                <div class="ui-ctl">
+                    <input type="checkbox" id="smartTrigger">
+                    <span class="hint">/ai 和 stop 键：待机时开始，聆听时结束，其他状态打断</span>
+                </div>
+            </div>
+            <div class="ui-row">
                 <span class="ui-label">自动增益</span>
                 <div class="ui-ctl">
                     <input type="checkbox" id="autoGain">
@@ -242,6 +249,7 @@ function load() {
         $('wakeEnabled').checked = !!c.wakeEnabled;
         $('disableWakeDuringPlayback').checked = !!c.disableWakeDuringPlayback;
         $('talkInterrupt').checked = !!c.talkInterrupt;
+        $('smartTrigger').checked = !!c.smartTrigger;
         $('autoGain').checked = !!c.autoGain;
         var silenceSeconds = Math.round((Number(c.silenceTimeoutMs) || 8000) / 1000);
         $('silenceTimeoutSeconds').value = Math.max(2, Math.min(60, silenceSeconds));
@@ -266,6 +274,7 @@ function save() {
         + '&wakeEnabled=' + ($('wakeEnabled').checked ? 1 : 0)
         + '&disableWakeDuringPlayback=' + ($('disableWakeDuringPlayback').checked ? 1 : 0)
         + '&talkInterrupt=' + ($('talkInterrupt').checked ? 1 : 0)
+        + '&smartTrigger=' + ($('smartTrigger').checked ? 1 : 0)
         + '&autoGain=' + ($('autoGain').checked ? 1 : 0)
         + '&silenceTimeoutMs=' + (silenceSeconds * 1000)
         + '&wsUrl=' + encodeURIComponent($('wsUrl').value)

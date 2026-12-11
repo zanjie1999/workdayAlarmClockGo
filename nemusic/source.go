@@ -8,6 +8,7 @@ package nemusic
 
 import (
 	"encoding/gob"
+	"fmt"
 	"log"
 	"os"
 	"regexp"
@@ -42,6 +43,22 @@ type SongNamer interface {
 // 私人FM不是固定歌单，一次只返回一批，播放端放完再取下一批。
 type FMProvider interface {
 	FMPlayList() (ids []string, names []string, err error)
+}
+
+// Favoriter 可选能力：能把歌曲加进账号的默认收藏歌单。
+// 网易云是"xx喜欢的音乐"，QQ音乐和酷狗是"我喜欢"。
+// 酷狗加歌必须带歌名，所以名字一起传进来，用不上的平台忽略它就行。
+type Favoriter interface {
+	Favorite(id, name string) error
+}
+
+// Favorite 把歌曲加入当前平台账号的默认收藏歌单
+func Favorite(id, name string) error {
+	f, ok := Current().(Favoriter)
+	if !ok {
+		return fmt.Errorf("当前平台暂不支持收藏")
+	}
+	return f.Favorite(id, name)
 }
 
 // sources 注册表，新增平台在这里加一行即可

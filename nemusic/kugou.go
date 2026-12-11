@@ -75,6 +75,149 @@ func splitKugouID(id string) (hash, albumID string) {
 	return hash, albumID
 }
 
+// Favorite 把歌曲加进"我喜欢"。
+// 酷狗加歌必须带歌名和专辑号，歌名从播放端传进来，专辑号在单曲 id 里
+func (kugouSource) Favorite(id, name string) error {
+	return kugouAddFavorite(id, name)
+}
+
+// kugouFavoriteListID 在"我的歌单"里找默认收藏歌单"我喜欢"，返回它的 listid。
+// 找不到就退回第一个歌单，保证收藏动作总有地方落地。
+func kugouFavoriteListID(userID, token string, auth kugouAuth) (string, error) {
+	raw, code, err := kugouUserListRequest(token, userID, auth, 1, 200)
+	if err != nil {
+		return "", err
+	}
+	if code != 0 {
+		return "", fmt.Errorf("获取歌单列表失败: 错误码 %d", code)
+	}
+	var resp kugouUserListResp
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return "", fmt.Errorf("歌单列表解析失败: %w", err)
+	}
+	items := resp.Data.Info
+	if len(items) == 0 {
+		items = resp.Data.List
+	}
+	names := make([]string, 0, len(items))
+	firstID := ""
+	firstIDName := ""
+	for _, item := range items {
+		name := kugouRawString(item, "name", "specialname", "listname")
+		names = append(names, name)
+		id := kugouRawString(item, "listid", "list_id", "global_collection_id")
+		if id == "" {
+			continue
+		}
+		// 记住第一个可用歌单，等会儿找不到"我喜欢"就拿它顶上
+		if firstID == "" {
+			firstID, firstIDName = id, name
+		}
+		if strings.Contains(name, "我喜欢") {
+			return id, nil
+		}
+	}
+	if firstID != "" {
+		log.Println("酷狗没有'我喜欢'歌单，用第一个歌单:", firstIDName)
+		return firstID, nil
+	}
+	// 一个都没有就把拿到的名字打到日志里，方便看字段到底长什么样
+	log.Println("酷狗歌单列表为空，现有歌单:", strings.Join(names, ","))
+	return "", fmt.Errorf("歌单列表里没有可用的歌单")
+}
+
+// kugouAddSongToList 调 cloudlist 网关把一首歌加进指定歌单
+func kugouAddSongToList(auth kugouAuth, userID, token, listID, hash, albumID, name string) error {
+	album, _ := strconv.ParseInt(albumID, 10, 64)
+	uid, _ := strconv.ParseInt(userID, 10, 64)
+	if name == "" {
+		name = hash
+	}
+	body, err := json.Marshal(map[string]interface{}{
+		"userid":      uid,
+		"token":       token,
+		"listid":      listID,
+		"list_ver":    0,
+		"type":        0,
+		"slow_upload": 1,
+		"scene":       "false;null",
+		"data": []map[string]interface{}{{
+			"number":    1,
+			"name":      name,
+			"hash":      hash,
+			"size":      0,
+			"sort":      0,
+			"timelen":   0,
+			"bitrate":   0,
+			"album_id":  album,
+			"mixsongid": 0,
+		}},
+	})
+	if err != nil {
+		return fmt.Errorf("构造加歌请求失败: %w", err)
+	}
+	raw, err := kugouGatewayRequestAuth(auth, http.MethodPost, "/v6/add_song", "cloudlist.service.kugou.com",
+		map[string]string{
+			"last_time": strconv.FormatInt(time.Now().Unix(), 10),
+			"last_area": "gztx",
+			"userid":    userID,
+			"token":     token,
+		}, string(body))
+	if err != nil {
+		return err
+	}
+	var j struct {
+		Status    int    `json:"status"`
+		ErrorCode int    `json:"error_code"`
+		Error     string `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &j); err != nil {
+		text := string(raw)
+		if len(text) > 200 {
+			text = text[:200]
+		}
+		return fmt.Errorf("加歌返回解析失败: %v, 内容: %s", err, text)
+	}
+	if j.Status != 1 || j.ErrorCode != 0 {
+		return fmt.Errorf("加歌失败: status=%d code=%d %s", j.Status, j.ErrorCode, j.Error)
+	}
+	return nil
+}
+
+// kugouAddFavorite 加收藏。token 和客户端身份都可能只对某一套有效，
+// 和取歌单列表一样挨个试，能成功的组合就直接返回
+func kugouAddFavorite(id, name string) error {
+	hash, albumID := splitKugouID(id)
+	if hash == "" {
+		return fmt.Errorf("歌曲id无效")
+	}
+	cookie := conf.Cfg.Cookie
+	userID := KugouCookieUserID(cookie)
+	if userID == "" {
+		return fmt.Errorf("未登录，请先填写Cookie")
+	}
+	tokens := kugouTokenCandidates(cookie)
+	if len(tokens) == 0 {
+		return fmt.Errorf("Cookie里没有token")
+	}
+	var lastErr error
+	for _, token := range tokens {
+		for _, auth := range kugouAuthOptions {
+			listID, err := kugouFavoriteListID(userID, token, auth)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			if err := kugouAddSongToList(auth, userID, token, listID, hash, albumID, name); err != nil {
+				lastErr = err
+				continue
+			}
+			return nil
+		}
+	}
+	return lastErr
+}
+
 // KugouCookieUserID 从 cookie 里取酷狗用户 id，取不到返回空串
 func KugouCookieUserID(cookie string) string {
 	if v := digitsOnly(cookieValue(cookie, "userid", "uid", "KugooID")); v != "" {
@@ -605,8 +748,8 @@ func kugouCollectionListIDs(id string) ([]string, []string, string, error) {
 
 // kugouUserListResp 账号歌单列表接口的返回，字段名各版本不一致，统一按 map 取
 type kugouUserListResp struct {
-	Status    int                        `json:"status"`
-	ErrorCode int                        `json:"error_code"`
+	Status    int `json:"status"`
+	ErrorCode int `json:"error_code"`
 	Data      struct {
 		Info []map[string]json.RawMessage `json:"info"`
 		List []map[string]json.RawMessage `json:"list"`

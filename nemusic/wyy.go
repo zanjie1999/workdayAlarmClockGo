@@ -40,6 +40,8 @@ const (
 	wyyKeyChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	// 获取播放地址的接口
 	wyySongApi = "https://music.163.com/weapi/song/enhance/player/url/v1"
+	// 收藏（加入我喜欢的音乐）接口
+	wyySongLikeApi = "https://music.163.com/weapi/song/like"
 	// 私人FM走客户端的eapi链路，带PC客户端标识时一次返回3首
 	wyyFMApi           = "https://interface.music.163.com/eapi/v1/radio/get"
 	wyyFMPath          = "/api/v1/radio/get"
@@ -141,6 +143,60 @@ func wyySongURL(req *httpme.Request, id string, level string) (string, error) {
 		return "", fmt.Errorf("没有拿到播放地址，可能需要VIP或没有版权")
 	}
 	return *item.URL, nil
+}
+
+// wyySongLike 把歌曲加进"我喜欢的音乐"。
+// 老接口 /api/radio/like 对非浏览器请求会返回 -460 风控，实测只有网页版这条
+// weapi 通道能稳定写入，所以这里复用 weapiSign。
+func wyySongLike(id string) error {
+	if digitsOnly(id) == "" {
+		return fmt.Errorf("歌曲id无效")
+	}
+	if strings.TrimSpace(conf.Cfg.Cookie) == "" {
+		return fmt.Errorf("未登录，请先填写Cookie")
+	}
+	csrf := csrfFromCookie(conf.Cfg.Cookie)
+	body, err := json.Marshal(map[string]interface{}{
+		"trackId":    id,
+		"like":       "true",
+		"time":       25,
+		"csrf_token": csrf,
+	})
+	if err != nil {
+		return fmt.Errorf("构造收藏参数失败: %w", err)
+	}
+	params, encSecKey, err := weapiSign(string(body))
+	if err != nil {
+		return fmt.Errorf("加密收藏参数失败: %w", err)
+	}
+	req := httpme.Httpme()
+	req.SetTimeout(10)
+	defer req.Close()
+	resp, err := req.Post(wyySongLikeApi+"?csrf_token="+csrf, httpme.Datas{
+		"params":    params,
+		"encSecKey": encSecKey,
+	}, httpme.Header{
+		"Referer": "https://music.163.com/",
+		"Cookie":  conf.Cfg.Cookie,
+	})
+	if err != nil {
+		return fmt.Errorf("请求收藏接口出错: %w", err)
+	}
+	var j struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	if err := resp.Json(&j); err != nil {
+		text := resp.Text()
+		if len(text) > 200 {
+			text = text[:200]
+		}
+		return fmt.Errorf("收藏返回解析失败: %v, 内容: %s", err, text)
+	}
+	if j.Code != 200 {
+		return fmt.Errorf("收藏失败: %d %s", j.Code, j.Message)
+	}
+	return nil
 }
 
 // eapi 签名：MD5摘要 + AES-128-ECB，结果是大写十六进制
@@ -425,6 +481,11 @@ func (neteaseSource) FMPlayList() ([]string, []string, error) {
 
 func (neteaseSource) MusicURL(id, quality string) (string, error) {
 	return wyySongURL(httpme.Httpme(), id, quality)
+}
+
+// Favorite 加入"我喜欢的音乐"，用不到歌名
+func (neteaseSource) Favorite(id, name string) error {
+	return wyySongLike(id)
 }
 
 func (neteaseSource) PlayList(id string) ([]string, []string, string, bool) {

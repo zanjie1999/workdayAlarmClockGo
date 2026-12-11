@@ -1405,7 +1405,9 @@
         play(state.trackIds.slice(0));
       };
       load();
-      setInterval(refreshPlayingStatus, 60000);
+      setInterval(refreshPlayingStatus, 30000);
+      // 切回页面时立刻刷新一次正在播放的歌曲
+      window.onfocus = refreshPlayingStatus;
     </script>
   </body>
 </html>

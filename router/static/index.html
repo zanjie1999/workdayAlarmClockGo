@@ -23,7 +23,7 @@
         <div class="status" id="statusMsg"></div>
 
         <section class="card card-flush">
-            <div class="btn-row btn-row-3">
+            <div class="btn-row">
                 <form action="/stop">
                     <button type="submit">停止</button>
                 </form>
@@ -32,6 +32,9 @@
                 </form>
                 <form action="/resume">
                     <button type="submit">恢复播放</button>
+                </form>
+                <form action="/fav">
+                    <button type="submit">❤️收藏</button>
                 </form>
             </div>
             <div class="btn-row">
@@ -158,6 +161,22 @@
             };
             xhr.send();
         }
+        // songLink 正在播放歌曲的跳转地址，按当前平台来：
+        // 网易云用数字 id，QQ 用 songmid，酷狗的单曲 id 是 hash_albumid
+        function songLink(api, id, url) {
+            if (id) {
+                if (api === 'qq') {
+                    return 'https://y.qq.com/n/ryqq/songDetail/' + id;
+                }
+                if (api === 'kugou') {
+                    var parts = String(id).split('_');
+                    return 'https://www.kugou.com/song/#hash=' + parts[0] +
+                        (parts[1] ? '&album_id=' + parts[1] : '');
+                }
+                return 'https://music.163.com/#/song?id=' + id;
+            }
+            return url || '';
+        }
         // 状态信息
         function getStatus() {
             var xhr = new XMLHttpRequest();
@@ -175,12 +194,14 @@
                         linuxOnly[j].style.display = d.isApp ? 'none' : 'inline-block';
                     }
                     var nowText = d.nowPlaying ? d.nowPlaying : '正在播放';
+                    // 正在播放的歌名按当前平台跳对应网站，别再固定跳网易云
+                    var nowLink = songLink(d.musicApi, d.nowId, d.nowUrl);
                     var msg = (d.batLevel ? '电量 ' + d.batLevel.trim() + '%<br>' : '')
                     + (d.stopUnix ? '将在 ' + new Date(d.stopUnix*1000).toLocaleString('af').split(' ')[1] + ' 后停止<br>' : '')
                     + (d.skipAlarm ? '将跳过 ' + d.skipAlarm + ' 次闹钟<br>' : '')
                     + (d.isStop ? '已停止播放' : d.isPaused ? '已暂停播放' : (d.isAlarm ? '闹钟 ' : '')
                     + (d.playList && d.playList.length > 0 ? '待播放 '+d.playList.length + ' 首 ' : '')
-                    + (d.nowId ? '<a href="https://music.163.com/#/song?id=' + d.nowId + '">' + nowText + '</a>' : d.nowUrl ? '<a href="' + d.nowUrl + '">' + nowText + '</a>' : ''));
+                    + (nowLink ? '<a href="' + nowLink + '">' + nowText + '</a>' : ''));
                     document.getElementById('statusMsg').innerHTML = msg;
                     if (d.version) {
                         document.getElementById('ver').innerHTML = 'v' + d.version;
@@ -188,7 +209,10 @@
                 }
             }
             xhr.send();
-
+        }
+        // 回填上次输入，只在打开页面时做一次：
+        // getStatus 现在会定时跑，回填混在里面会把正在输入的内容刷掉
+        function restoreInputs() {
             var lastPlayUrl = readItem('lastPlayUrl')
             if (lastPlayUrl) {
                 document.getElementById('playUrl').value = lastPlayUrl
@@ -202,8 +226,14 @@
                 document.getElementById('playmusicId').value = lastPlayMusic
             }
         }
-        window.onload = getStatus;
-        // window.onfocus = getStatus;
+        window.onload = function () {
+            restoreInputs();
+            getStatus();
+        };
+        // 切回来时立刻刷一次
+        window.onfocus = getStatus;
+        // 一分钟刷一次
+        setInterval(getStatus, 30000);
         window.onpageshow = function(event) {
             if (event.persisted || window.performance && window.performance.navigation.type == 2) {
                 getStatus();
