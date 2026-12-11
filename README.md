@@ -795,7 +795,10 @@ template:
         state: "{{ state_attr('sensor.wac_status','isWorkDay') | bool(false) }}"
 
 rest_command:
-  wac_play:       { url: "http://192.168.1.23:8080/1key" }
+  wac_ai:         { url: "http://192.168.1.23:8080/ai" }
+  wac_aistop:     { url: "http://192.168.1.23:8080/aistop" }
+  wac_1key:       { url: "http://192.168.1.23:8080/1key" }
+  wac_play:       { url: "http://192.168.1.23:8080/play" }
   wac_stop:       { url: "http://192.168.1.23:8080/stop" }
   wac_pause:      { url: "http://192.168.1.23:8080/pause" }
   wac_resume:     { url: "http://192.168.1.23:8080/resume" }
@@ -803,6 +806,11 @@ rest_command:
   wac_prev:       { url: "http://192.168.1.23:8080/prev" }
   wac_volume:     { url: "http://192.168.1.23:8080/vol?vol={{ vol }}" }
   wac_test_alarm: { url: "http://192.168.1.23:8080/testAlarm" }
+  wac_playlist:   { url: "http://192.168.1.23:8080/playlist?id={{ id }}" }
+  wac_playmusic:  { url: "http://192.168.1.23:8080/playmusic?id={{ id }}" }
+  wac_playurl:    { url: "http://192.168.1.23:8080/play?url={{ url }}" }
+  wac_search:     { url: "http://192.168.1.23:8080/search?q={{ q }}" }
+  wac_like:       { url: "http://192.168.1.23:8080/like" }
 ```
 
 `wac_volume` 用法是在自动化或脚本里调 `rest_command.wac_volume`，`data` 传 `vol: 40`。  
