@@ -160,7 +160,7 @@ func Prev() string {
 		NowUrl = ""
 		NowId = ""
 		if PrevId != "" && conf.AppProto() {
-			app.Send("SONGID " + PrevId)
+			app.Send("SONGID " + PrevId + " " + conf.Cfg.MusicApi)
 		}
 		PlayUrl(PrevUrl)
 		return "上一首"
@@ -240,7 +240,7 @@ func Next() string {
 				return now
 			} else {
 				if conf.AppProto() {
-					app.Send("SONGID " + now)
+					app.Send("SONGID " + now + " " + conf.Cfg.MusicApi)
 				}
 				u := nemusic.MusicUrl(now)
 				if u != "" {
@@ -385,7 +385,7 @@ func PlayNeMusic(id string, loopMode bool) {
 	LoopMode = loopMode
 	clearFM()
 	if conf.AppProto() {
-		app.Send("SONGID " + id)
+		app.Send("SONGID " + id + " " + conf.Cfg.MusicApi)
 	}
 	echoSong(id, "正在播放")
 	url := nemusic.MusicUrl(id)
