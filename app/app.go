@@ -7,6 +7,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"net"
@@ -44,6 +45,16 @@ func Send(s string) {
 func SendLocal(s string) {
 	if conf.IsApp || conf.IsLvgl {
 		fmt.Println(s)
+	}
+}
+
+// SendEQ 把均衡器配置发给 app（Android 端收到 EQ 行后实时更新）
+func SendEQ(eq conf.EQSettings) {
+	if !conf.IsApp {
+		return
+	}
+	if b, err := json.Marshal(eq); err == nil {
+		SendLocal("EQ " + string(b))
 	}
 }
 

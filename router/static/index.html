@@ -98,7 +98,7 @@
             <a class="app-only" href="/echo?msg=SCREENON">亮屏</a>
             <a class="app-only" href="/echo?msg=SCREENOFF">熄屏</a>
             <a class="app-only" href="javascript:location.href='//'+location.hostname+':8880'">查看摄像头</a>
-            <a class="linux-only" href="/eq.html">均衡器</a>
+            <a href="/eq.html">均衡器</a>
             <a class="linux-only" href="/xiaozhi.html">小智AI</a>
         </nav>
     </div>
@@ -184,7 +184,7 @@
             xhr.onreadystatechange = function() {
                 if (xhr.readyState == 4 && xhr.status == 200) {
                     var d = JSON.parse(xhr.responseText);
-                    // 按运行模式显示按钮：App 下才有亮屏/熄屏/摄像头，Linux 下才有均衡器
+                    // 按运行模式显示按钮：App 下才有亮屏/熄屏/摄像头，Linux 下才有小智AI
                     var appOnly = document.querySelectorAll('.app-only');
                     var linuxOnly = document.querySelectorAll('.linux-only');
                     for (var i = 0; i < appOnly.length; i++) {

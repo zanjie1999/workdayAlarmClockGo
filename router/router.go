@@ -674,6 +674,7 @@ func Init(urlPrefix string) *gin.Engine {
 		eq = conf.NormalizeEQ(eq)
 		conf.Cfg.Eq = eq
 		player.ApplyEQConfig(eq)
+		app.SendEQ(eq)
 		conf.Save()
 		c.JSON(http.StatusOK, gin.H{"ok": true, "eq": eq, "active": player.EQActive()})
 	})
@@ -684,6 +685,7 @@ func Init(urlPrefix string) *gin.Engine {
 		eq.Enabled = false
 		conf.Cfg.Eq = eq
 		player.ApplyEQConfig(eq)
+		app.SendEQ(eq)
 		conf.Save()
 		c.JSON(http.StatusOK, gin.H{"ok": true, "enabled": false})
 	})

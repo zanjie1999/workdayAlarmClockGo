@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "58.0"
+	VERSION  = "59.0"
 	lasthhmm = ""
 )
 
@@ -352,6 +352,7 @@ func main() {
 		log.Println("使用音乐播放器：", player.ShellPlayer)
 	}
 	conf.Init()
+	app.SendEQ(conf.Cfg.Eq)
 	command.SetAIHandlers(xiaozhi.Wake, xiaozhi.Stop)
 	// 播放器一开始放歌就通知小智：这轮对话到此为止
 	player.SetPlaybackStartHook(xiaozhi.OnPlaybackStart)
