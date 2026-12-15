@@ -201,7 +201,7 @@
                     + (d.skipAlarm ? '将跳过 ' + d.skipAlarm + ' 次闹钟<br>' : '')
                     + (d.isStop ? '已停止播放' : d.isPaused ? '已暂停播放' : (d.isAlarm ? '闹钟 ' : '')
                     + (d.playList && d.playList.length > 0 ? '待播放 '+d.playList.length + ' 首 ' : '')
-                    + (nowLink ? '<a href="' + nowLink + '">' + nowText + '</a>' : ''));
+                    + (nowLink ? '<a href="' + nowLink + '" target="_blank">' + nowText + '</a>' : ''));
                     document.getElementById('statusMsg').innerHTML = msg;
                     if (d.version) {
                         document.getElementById('ver').innerHTML = 'v' + d.version;

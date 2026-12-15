@@ -28,6 +28,8 @@ const (
 	// 搜索接口，一次尽量多要。n 给到 100 接口直接返回错误，60 以上都只给60首
 	qqSearchAPI   = "https://c.y.qq.com/soso/fcgi-bin/client_search_cp"
 	qqSearchLimit = 90
+	// 免登录的搜索建议接口，旧搜索接口 500 或未登录 QQ 时兜底用，只返回几首歌
+	qqSmartboxAPI = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg"
 	qqReferer     = "https://y.qq.com/"
 	// vkey 接口要求带 guid，固定值即可
 	qqGUID = "10000"
@@ -150,8 +152,19 @@ func qqSongURL(mid, quality, uin string) (string, error) {
 	return sip + item.Purl, nil
 }
 
-// qqSearch 搜索歌曲，取第一页，歌名带上歌手方便在屏幕上区分同名歌曲
+// qqSearch 搜索歌曲：登录了 QQ 先走完整搜索接口，未登录或接口出错时改用免登录的搜索建议接口
 func qqSearch(keyword string) ([]string, []string, error) {
+	if strings.TrimSpace(conf.Cfg.Cookie) != "" && QQCookieUin(conf.Cfg.Cookie) != "" {
+		ids, names, err := qqSearchLegacy(keyword)
+		if err == nil {
+			return ids, names, nil
+		}
+		log.Println("QQ音乐搜索接口出错，改用免登录接口:", err)
+	}
+	return qqSmartboxSearch(keyword)
+}
+
+func qqSearchLegacy(keyword string) ([]string, []string, error) {
 	target := qqSearchAPI + "?w=" + url.QueryEscape(keyword) + "&p=1&n=" + strconv.Itoa(qqSearchLimit) +
 		"&format=json&cr=1&t=0"
 	resp, err := httpme.Httpme().GetStream(target, httpme.Header{
@@ -189,6 +202,55 @@ func qqSearch(keyword string) ([]string, []string, error) {
 		return nil, nil, fmt.Errorf("没有搜到歌曲")
 	}
 	return ids, names, nil
+}
+
+func qqSmartboxSearch(keyword string) ([]string, []string, error) {
+	target := qqSmartboxAPI + "?is_xml=0&format=json&key=" + url.QueryEscape(keyword) +
+		"&g_tk=5381&loginUin=0&hostUin=0&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"
+	resp, err := httpme.Httpme().GetStream(target, httpme.Header{
+		"Referer": qqReferer,
+	})
+	if err != nil {
+		return nil, nil, fmt.Errorf("请求搜索建议接口出错: %w", err)
+	}
+	defer resp.R.Body.Close()
+	if resp.R.StatusCode != http.StatusOK {
+		return nil, nil, fmt.Errorf("搜索建议接口状态异常: %s", resp.R.Status)
+	}
+	var j qqSmartboxResp
+	if err := json.NewDecoder(resp.R.Body).Decode(&j); err != nil {
+		return nil, nil, fmt.Errorf("搜索建议返回解析失败: %w", err)
+	}
+	if j.Code != 0 {
+		return nil, nil, fmt.Errorf("搜索建议接口返回异常: %d", j.Code)
+	}
+	list := j.Data.Song.ItemList
+	ids := make([]string, 0, len(list))
+	names := make([]string, 0, len(list))
+	for _, s := range list {
+		if s.Mid == "" {
+			continue
+		}
+		ids = append(ids, s.Mid)
+		names = append(names, songLabel(s.Name, strings.Split(s.Singer, "/")))
+	}
+	if len(ids) == 0 {
+		return nil, nil, fmt.Errorf("没有搜到歌曲")
+	}
+	return ids, names, nil
+}
+
+type qqSmartboxResp struct {
+	Code int `json:"code"`
+	Data struct {
+		Song struct {
+			ItemList []struct {
+				Mid    string `json:"mid"`
+				Name   string `json:"name"`
+				Singer string `json:"singer"`
+			} `json:"itemlist"`
+		} `json:"song"`
+	} `json:"data"`
 }
 
 type qqSearchResp struct {
