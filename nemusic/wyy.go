@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"workdayAlarmClock/conf"
 
@@ -590,12 +591,40 @@ func (neteaseSource) SongNames(ids []string) (map[string]string, error) {
 	return neteaseSongNames(ids)
 }
 
+var (
+	// 批量查名请求串行化 + 最小间隔：快速翻页时预取和当前页别并发重复打接口，
+	// 网易云短时间内请求多了会回 code 406
+	neteaseNameMu   sync.Mutex
+	neteaseNameLast time.Time
+)
+
+const neteaseNameMinGap = 200 * time.Millisecond
+
 func neteaseSongNames(ids []string) (map[string]string, error) {
 	out := make(map[string]string, len(ids))
-	nums := make([]string, 0, len(ids))
+	wanted := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
 	for _, raw := range ids {
 		id := strings.TrimSpace(raw)
 		if id == "" || !neteaseNumericRe.MatchString(id) {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		wanted = append(wanted, id)
+	}
+	if len(wanted) == 0 {
+		return out, nil
+	}
+	neteaseNameMu.Lock()
+	defer neteaseNameMu.Unlock()
+	// 拿到锁后再看一次缓存：前一个请求可能刚查完同一批
+	nums := make([]string, 0, len(wanted))
+	for _, id := range wanted {
+		if name := CachedSongName(id); name != "" {
+			out[id] = name
 			continue
 		}
 		nums = append(nums, id)
@@ -603,24 +632,50 @@ func neteaseSongNames(ids []string) (map[string]string, error) {
 	if len(nums) == 0 {
 		return out, nil
 	}
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(300 * time.Millisecond)
+		}
+		if wait := neteaseNameMinGap - time.Since(neteaseNameLast); wait > 0 {
+			time.Sleep(wait)
+		}
+		neteaseNameLast = time.Now()
+		got, err := neteaseNameRequest(nums)
+		if err == nil {
+			for id, name := range got {
+				out[id] = name
+			}
+			return out, nil
+		}
+		lastErr = err
+		log.Println("批量查歌曲名失败", err)
+	}
+	return out, lastErr
+}
+
+func neteaseNameRequest(nums []string) (map[string]string, error) {
+	out := make(map[string]string, len(nums))
 	req := httpme.Httpme()
 	// 只等 3 秒：这个名字用来刷列表，卡住会拖慢翻页
 	req.SetTimeout(3)
 	defer req.Close()
-
-	resp, err := req.Get("http://music.163.com/api/song/detail?ids=" + url.QueryEscape("["+strings.Join(nums, ",")+"]"))
+	resp, err := req.Get("http://music.163.com/api/song/detail?ids="+url.QueryEscape("["+strings.Join(nums, ",")+"]"), httpme.Header{
+		"Referer": "https://music.163.com/",
+		"Cookie":  conf.Cfg.Cookie,
+	})
 	if err != nil {
-		return out, fmt.Errorf("请求歌曲详情出错: %w", err)
+		return nil, fmt.Errorf("请求歌曲详情出错: %w", err)
 	}
 	var j wyySongDetail
 	if err := resp.Json(&j); err != nil {
-		return out, fmt.Errorf("解析歌曲详情失败: %w", err)
+		return nil, fmt.Errorf("解析歌曲详情失败: %w", err)
 	}
 	if j.Code != 200 {
-		return out, fmt.Errorf("接口返回异常: %d", j.Code)
+		return nil, fmt.Errorf("接口返回异常: %d", j.Code)
 	}
 	if len(j.Songs) == 0 {
-		return out, fmt.Errorf("接口没有返回歌曲信息")
+		return nil, fmt.Errorf("接口没有返回歌曲信息")
 	}
 	for _, song := range j.Songs {
 		if song.ID <= 0 || song.Name == "" {
