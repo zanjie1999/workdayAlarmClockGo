@@ -556,11 +556,11 @@ func (neteaseSource) Like(id, name string) error {
 }
 
 func (neteaseSource) PlayList(id string) ([]string, []string, string, bool) {
-	ids, name, err := wyyPlayListIDs(id)
+	ids, names, name, err := wyyPlayListIDs(id)
 	if err == nil {
 		saveListCache(id, ids)
-		// 网易云歌单接口不带歌名，这里 names 填空，歌名走 SongNamer 单独查
-		return ids, nil, name, false
+		// n=30 时接口顺带带回前 30 条完整曲目，名字已经按 id 对到 names 里；其余位置是空串
+		return ids, names, name, false
 	}
 	log.Println("获取歌单信息出错", err)
 	// 接口不通时放缓存，断网闹钟也能响
@@ -575,44 +575,76 @@ func (neteaseSource) Search(keyword string) ([]string, []string, error) {
 	return wyySearch(keyword)
 }
 
-// SongName 查歌名，拼成"歌手 - 歌名"。查不到返回空串而不是错误，调用方据此退回老文案
+// SongName 查单首歌名，走批量接口只带一个 id
 func (neteaseSource) SongName(id string) (string, error) {
+	m, err := neteaseSongNames([]string{id})
+	if err != nil {
+		return "", err
+	}
+	return m[strings.TrimSpace(id)], nil
+}
+
+// SongNames 批量查歌名：song/detail 的 ids 参数本身就是数组，一次最多 SongNameBatch 个 id。
+// 返回按 id 映射的结果（响应可能乱序、无效 id 会缺席，所以不能按下标对）。
+func (neteaseSource) SongNames(ids []string) (map[string]string, error) {
+	return neteaseSongNames(ids)
+}
+
+func neteaseSongNames(ids []string) (map[string]string, error) {
+	out := make(map[string]string, len(ids))
+	nums := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || !neteaseNumericRe.MatchString(id) {
+			continue
+		}
+		nums = append(nums, id)
+	}
+	if len(nums) == 0 {
+		return out, nil
+	}
 	req := httpme.Httpme()
-	// 只等 3 秒：这个名字用来刷屏，卡住会拖慢切歌
+	// 只等 3 秒：这个名字用来刷列表，卡住会拖慢翻页
 	req.SetTimeout(3)
 	defer req.Close()
 
-	resp, err := req.Get("http://music.163.com/api/song/detail?ids=" + url.QueryEscape("["+id+"]"))
+	resp, err := req.Get("http://music.163.com/api/song/detail?ids=" + url.QueryEscape("["+strings.Join(nums, ",")+"]"))
 	if err != nil {
-		return "", fmt.Errorf("请求歌曲详情出错: %w", err)
+		return out, fmt.Errorf("请求歌曲详情出错: %w", err)
 	}
 	var j wyySongDetail
 	if err := resp.Json(&j); err != nil {
-		return "", fmt.Errorf("解析歌曲详情失败: %w", err)
+		return out, fmt.Errorf("解析歌曲详情失败: %w", err)
 	}
 	if j.Code != 200 {
-		return "", fmt.Errorf("接口返回异常: %d", j.Code)
+		return out, fmt.Errorf("接口返回异常: %d", j.Code)
 	}
 	if len(j.Songs) == 0 {
-		return "", fmt.Errorf("接口没有返回歌曲信息")
+		return out, fmt.Errorf("接口没有返回歌曲信息")
 	}
-	song := j.Songs[0]
-	artists := song.Artists
-	if len(artists) == 0 {
-		artists = song.Ar
+	for _, song := range j.Songs {
+		if song.ID <= 0 || song.Name == "" {
+			continue
+		}
+		artists := song.Artists
+		if len(artists) == 0 {
+			artists = song.Ar
+		}
+		singers := make([]string, 0, len(artists))
+		for _, a := range artists {
+			singers = append(singers, a.Name)
+		}
+		out[strconv.FormatInt(song.ID, 10)] = songLabel(song.Name, singers)
 	}
-	singers := make([]string, 0, len(artists))
-	for _, a := range artists {
-		singers = append(singers, a.Name)
-	}
-	return songLabel(song.Name, singers), nil
+	return out, nil
 }
 
-// song/detail 的歌名在 songs[0].name，
+// song/detail 的歌名在 songs[].name，按 id 对回去；
 // 歌手字段有两个版本：老接口叫 artists，v3 叫 ar，都收着
 type wyySongDetail struct {
 	Code  int `json:"code"`
 	Songs []struct {
+		ID      int64  `json:"id"`
 		Name    string `json:"name"`
 		Artists []struct {
 			Name string `json:"name"`
@@ -624,28 +656,49 @@ type wyySongDetail struct {
 }
 
 // wyyPlayListIDs 歌单详情接口
-func wyyPlayListIDs(id string) ([]string, string, error) {
+// n=30 只多带回前 30 条完整曲目（够待播放列表当前页 + 预取下一页），
+// trackIds 始终是全量；不要调大到 1000，整包 JSON 太大，弱设备解析吃不消
+func wyyPlayListIDs(id string) ([]string, []string, string, error) {
 	// 带个Cookie可以直接放私人雷达
-	resp, err := httpme.Httpme().GetStream("http://music.163.com/api/v6/playlist/detail?n=0&id="+id, httpme.Header{"Cookie": conf.Cfg.Cookie})
+	resp, err := httpme.Httpme().GetStream("http://music.163.com/api/v6/playlist/detail?n=30&id="+id, httpme.Header{"Cookie": conf.Cfg.Cookie})
 	if err != nil {
-		return nil, "", err
+		return nil, nil, "", err
 	}
 	defer resp.R.Body.Close()
 	if resp.R.StatusCode != http.StatusOK {
-		return nil, "", fmt.Errorf("接口状态异常: %s", resp.R.Status)
+		return nil, nil, "", fmt.Errorf("接口状态异常: %s", resp.R.Status)
 	}
 	var j wyyPlayListDetail
 	if err := json.NewDecoder(resp.R.Body).Decode(&j); err != nil {
-		return nil, "", fmt.Errorf("解析歌单失败: %w", err)
+		return nil, nil, "", fmt.Errorf("解析歌单失败: %w", err)
 	}
 	if j.Code != 200 {
-		return nil, "", fmt.Errorf("接口返回异常: %d %s", j.Code, j.Message)
+		return nil, nil, "", fmt.Errorf("接口返回异常: %d %s", j.Code, j.Message)
 	}
 	ids := make([]string, len(j.Playlist.TrackIDs))
 	for i, v := range j.Playlist.TrackIDs {
 		ids[i] = strconv.FormatInt(v.ID, 10)
 	}
-	return ids, j.Playlist.Name, nil
+	// tracks 的顺序/数量不保证和 trackIds 对得上，名字按 id 映射回填
+	known := make(map[string]string, len(j.Playlist.Tracks))
+	for _, t := range j.Playlist.Tracks {
+		if t.ID <= 0 || t.Name == "" {
+			continue
+		}
+		singers := make([]string, 0, len(t.Ar))
+		for _, a := range t.Ar {
+			singers = append(singers, a.Name)
+		}
+		idStr := strconv.FormatInt(t.ID, 10)
+		label := songLabel(t.Name, singers)
+		known[idStr] = label
+		songNameCache.Store(idStr, label)
+	}
+	names := make([]string, len(ids))
+	for i, idStr := range ids {
+		names[i] = known[idStr]
+	}
+	return ids, names, j.Playlist.Name, nil
 }
 
 type wyyPlayListDetail struct {
@@ -656,6 +709,13 @@ type wyyPlayListDetail struct {
 		TrackIDs []struct {
 			ID int64 `json:"id"`
 		} `json:"trackIds"`
+		Tracks []struct {
+			ID   int64  `json:"id"`
+			Name string `json:"name"`
+			Ar   []struct {
+				Name string `json:"name"`
+			} `json:"ar"`
+		} `json:"tracks"`
 	} `json:"playlist"`
 }
 

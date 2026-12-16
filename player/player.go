@@ -19,6 +19,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 	"workdayAlarmClock/app"
 	"workdayAlarmClock/conf"
 	"workdayAlarmClock/nemusic"
@@ -36,17 +37,27 @@ var (
 	PlayListId = ""
 	PlayList   = []string{}
 	// 播放列表对应的歌名，和 PlayList 同下标一一对应，没名字的位置是空串
-	PlayNames     = []string{}
-	IsAlarm       = false
-	IsPlayWeather = false
-	UnixCmd       *exec.Cmd
-	unixCmdMu     sync.Mutex
-	NowUrl        = ""
-	PrevUrl       = ""
-	NowId         = ""
-	PrevId        = ""
-	NowPlaying    = ""
-	LoopMode      = false
+	PlayNames = []string{}
+	// 待播放列表分页/歌名批量查询固定一页 15 条
+	// （QueuePageSize 常量见文件下方）
+	// QueueRev 待播放列表版本：换歌单/搜索/清空/重排时 +1
+	QueueRev = 0
+	// queueBase 本版已从头弹掉的条数，即 PlayList[0] 的绝对下标
+	queueBase = 0
+	// queueCurIdx 当前播放曲目的绝对下标，-1 表示当前曲不是从这条队列弹出来的
+	queueCurIdx = -1
+	// queuePipeReplyMu 管道 qlist 回复串行化，同一时刻只服务一个外壳
+	queuePipeReplyMu sync.Mutex
+	IsAlarm          = false
+	IsPlayWeather    = false
+	UnixCmd          *exec.Cmd
+	unixCmdMu        sync.Mutex
+	NowUrl           = ""
+	PrevUrl          = ""
+	NowId            = ""
+	PrevId           = ""
+	NowPlaying       = ""
+	LoopMode         = false
 	// 私人FM：当前是不是无限续播，以及闹钟场景下取不到下一批时要不要放兜底曲目
 	isFMPlaylist    = false
 	fmAlarmFallback = false
@@ -72,6 +83,290 @@ func notifyPlaybackStart() {
 	if playbackStartHook != nil {
 		playbackStartHook()
 	}
+}
+
+// ================= 待播放列表对外分页（Android/LVGL 管道、浏览器 HTTP 共用同一份状态） =================
+//
+// 列表对外下标是本版绝对下标：
+//   PlayList[i] 的下标 = queueBase + i
+//   queueCurIdx 是当前正在播那首的绝对下标（从队列里弹出来播的才有，否则 -1）
+//   first = 当前正在播那首（有的话），没在播就是第一首待播放；对外行范围就是 [first, total)
+// 换歌单/搜索/清空/重排走 queueReplace（版本 +1，下标归零），弹头和上一首回退只动 queueBase。
+
+// QueuePageSize 待播放列表每页固定 15 条（歌名批量查询 SongNameBatch 也是 15）
+const QueuePageSize = nemusic.SongNameBatch
+
+// QueueItem 待播放列表里的一行
+type QueueItem struct {
+	Index int    `json:"index"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+}
+
+// QueueSnapshot 一页待播放列表（也是 HTTP JSON 结构）
+type QueueSnapshot struct {
+	Rev   int         `json:"rev"`
+	First int         `json:"first"`
+	Total int         `json:"total"`
+	Items []QueueItem `json:"items"`
+}
+
+// ClearQueueCurrent 当前播的是直链/单曲（不是从待播放队列弹出来的），列表里不再把它当当前项
+func ClearQueueCurrent() { queueCurIdx = -1 }
+
+// QueueCurrentIndex 当前播放曲目的绝对下标；-1 表示当前曲不是从待播放队列里弹出来的
+func QueueCurrentIndex() int { return queueCurIdx }
+
+// QueueState 当前版本、首行下标、绝对总数（给管道 qjump 回复用）
+func QueueState() (rev, first, total int) {
+	return QueueRev, queueFirst(), queueTotal()
+}
+
+func queueTotal() int { return queueBase + len(PlayList) }
+
+func queueFirst() int {
+	if queueCurIdx >= 0 && queueCurIdx < queueTotal() {
+		return queueCurIdx
+	}
+	return queueBase
+}
+
+// queueNamesAligned 保证 PlayNames 和 PlayList 等长，没名字的位置填空串
+func queueNamesAligned() {
+	if len(PlayNames) == len(PlayList) {
+		return
+	}
+	names := make([]string, len(PlayList))
+	copy(names, PlayNames)
+	PlayNames = names
+}
+
+// queueReplace 整表替换：换歌单/搜索/闹钟设表/清空/重排都走这里，版本 +1，下标从头算
+func queueReplace(ids, names []string) {
+	PlayList = append([]string(nil), ids...)
+	PlayNames = make([]string, len(PlayList))
+	if len(names) == len(ids) {
+		copy(PlayNames, names)
+	}
+	QueueRev++
+	queueBase = 0
+	queueCurIdx = -1
+}
+
+// queuePopFront 从头弹掉一首并推进绝对下标，返回被弹的 id 和名字
+func queuePopFront() (string, string) {
+	queueNamesAligned()
+	now := PlayList[0]
+	nowName := PlayNames[0]
+	PlayList = append([]string(nil), PlayList[1:]...)
+	PlayNames = append([]string(nil), PlayNames[1:]...)
+	queueBase++
+	return now, nowName
+}
+
+// isDirectAudio 本地路径/直链这类不查平台歌名的播放项
+func isDirectAudio(s string) bool {
+	return s != "" && (strings.HasPrefix(s, "http") || strings.HasPrefix(s, ".") ||
+		strings.HasPrefix(s, "/") || (len(s) > 1 && s[1] == ':'))
+}
+
+// truncateUTF8Bytes 按 UTF-8 字符边界截到 max 字节以内（管道单行有长度上限）
+func truncateUTF8Bytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
+	}
+	return s[:max]
+}
+
+// queuePageAt 取绝对下标从 start 开始、最多一页的行。
+// resolve=true 时本页缺的名字当场按 15 个一批批量查（只等一次接口）；
+// fillPlayNames=true 时把查到的名字写回 PlayNames（只给管道侧用，浏览器不写）。
+func queuePageAt(start int, resolve, fillPlayNames bool) QueueSnapshot {
+	queueNamesAligned()
+	snap := QueueSnapshot{Rev: QueueRev, First: queueFirst(), Total: queueTotal()}
+	if start < snap.First {
+		start = snap.First
+	}
+	end := start + QueuePageSize
+	if end > snap.Total {
+		end = snap.Total
+	}
+	if start >= end {
+		snap.Items = []QueueItem{}
+		return snap
+	}
+	snap.Items = make([]QueueItem, 0, end-start)
+	missing := make([]string, 0, QueuePageSize)
+	for idx := start; idx < end; idx++ {
+		var id, name string
+		if queueCurIdx >= 0 && idx == queueCurIdx {
+			// 当前播放项已经被弹出 PlayList，直接用正在播放的 NowId / NowPlaying
+			id = NowId
+			name = NowPlaying
+			if name == "" {
+				name = nemusic.CachedSongName(id)
+				if name != "" {
+					NowPlaying = name
+				}
+			}
+		} else {
+			i := idx - queueBase
+			if i < 0 || i >= len(PlayList) {
+				continue
+			}
+			id = PlayList[i]
+			name = PlayNames[i]
+			if name == "" {
+				name = nemusic.CachedSongName(id)
+				if name != "" && fillPlayNames {
+					PlayNames[i] = name
+				}
+			}
+		}
+		if name == "" && resolve && id != "" && !isDirectAudio(id) {
+			missing = append(missing, id)
+		}
+		snap.Items = append(snap.Items, QueueItem{Index: idx, ID: id, Name: name})
+	}
+	if len(missing) > 0 {
+		got := nemusic.SongNames(missing)
+		for k := range snap.Items {
+			if snap.Items[k].Name != "" {
+				continue
+			}
+			name := got[snap.Items[k].ID]
+			if name == "" {
+				continue
+			}
+			snap.Items[k].Name = name
+			if queueCurIdx >= 0 && snap.Items[k].Index == queueCurIdx && NowId == snap.Items[k].ID {
+				NowPlaying = name
+			} else if fillPlayNames {
+				i := snap.Items[k].Index - queueBase
+				if i >= 0 && i < len(PlayList) && PlayList[i] == snap.Items[k].ID && PlayNames[i] == "" {
+					PlayNames[i] = name
+				}
+			}
+		}
+	}
+	return snap
+}
+
+// queuePrefetchNames 后台把 [start, start+15) 里还没名字的 id 批量查好放进缓存/PlayNames，
+// 下一页翻过去就少等一次网络。不主动推送任何东西。
+func queuePrefetchNames(start int) {
+	queueNamesAligned()
+	base, total := queueBase, queueTotal()
+	if start < base {
+		start = base
+	}
+	end := start + QueuePageSize
+	if end > total {
+		end = total
+	}
+	if start >= end {
+		return
+	}
+	rev := QueueRev
+	ids := make([]string, 0, QueuePageSize)
+	indexes := make([]int, 0, QueuePageSize)
+	for idx := start; idx < end; idx++ {
+		i := idx - base
+		if i < 0 || i >= len(PlayList) {
+			continue
+		}
+		id := PlayList[i]
+		if PlayNames[i] != "" || nemusic.CachedSongName(id) != "" || id == "" || isDirectAudio(id) {
+			continue
+		}
+		ids = append(ids, id)
+		indexes = append(indexes, idx)
+	}
+	if len(ids) == 0 {
+		return
+	}
+	go func() {
+		got := nemusic.SongNames(ids)
+		if len(got) == 0 || QueueRev != rev {
+			return
+		}
+		for k, idx := range indexes {
+			name := got[ids[k]]
+			if name == "" {
+				continue
+			}
+			i := idx - queueBase
+			if i < 0 || i >= len(PlayList) || PlayList[i] != ids[k] || PlayNames[i] != "" {
+				continue
+			}
+			PlayNames[i] = name
+		}
+	}()
+}
+
+// QueuePage 浏览器 HTTP 分页：page 由浏览器自己维护（从 0 开始），每次固定回一页 15 条。
+// rev 对不上（列表整体换过/清空过）就忽略 page，直接回最新第一页并带新 rev。
+// 缺的歌名这次请求里批量补齐返回，但不写 PlayNames、不碰管道侧任何内容。
+func QueuePage(rev, page int) QueueSnapshot {
+	if page < 0 {
+		page = 0
+	}
+	if rev != 0 && rev != QueueRev {
+		page = 0
+	}
+	first := queueFirst()
+	start := first + page*QueuePageSize
+	snap := queuePageAt(start, true, false)
+	// 这页给出去后后台预取下一页的名字，下次翻页少等网络
+	queuePrefetchNames(start + len(snap.Items))
+	return snap
+}
+
+// QueuePipeReplyList 处理外壳 stdin 的 qlist <rev> <start>：回复 QLIST/QITEM/QEND 走 SendLocal。
+// 缺的歌名可能要等网络，所以自己开 goroutine，不堵 stdin 主循环；
+// 同一时刻只服务一个外壳，回复用互斥串行化，避免连续请求的行交错。
+func QueuePipeReplyList(rev, start int) {
+	go func() {
+		queuePipeReplyMu.Lock()
+		defer queuePipeReplyMu.Unlock()
+		if rev != 0 && rev != QueueRev {
+			// 版本变了：重发最新第一页，客户端看到 rev 变了会清表重填
+			start = -1
+		}
+		snap := queuePageAt(start, true, true)
+		app.SendLocal("QLIST " + strconv.Itoa(snap.Rev) + " " + strconv.Itoa(snap.First) + " " + strconv.Itoa(snap.Total))
+		for _, it := range snap.Items {
+			app.SendLocal("QITEM " + strconv.Itoa(it.Index) + " " + truncateUTF8Bytes(it.Name, 420))
+		}
+		app.SendLocal("QEND " + strconv.Itoa(snap.Rev))
+		if len(snap.Items) > 0 {
+			queuePrefetchNames(snap.Items[len(snap.Items)-1].Index + 1)
+		}
+	}()
+}
+
+// QueueJump 点了待播放列表里绝对下标 index 的那一行：校验版本和下标后跳过前面的歌，直接播这首。
+// 成功返回 true；失败返回 false（调用方让客户端按当前状态重拉第一页）。
+func QueueJump(rev, index int) bool {
+	if rev != QueueRev {
+		return false
+	}
+	if index == queueCurIdx {
+		return true // 点的就是当前正在播的那首
+	}
+	if index < queueBase || index >= queueTotal() {
+		return false
+	}
+	skip := index - queueBase
+	for i := 0; i < skip; i++ {
+		queuePopFront()
+	}
+	LoopMode = false
+	Next()
+	return true
 }
 
 // InitDefaultShellPlayer resolves the local command-line player. It is kept
@@ -117,10 +412,15 @@ func loadFMBatch() bool {
 		log.Println("私人FM下一批为空")
 		return false
 	}
+	queueNamesAligned()
 	PlayList = append(PlayList, ids...)
-	// 名字列表和 id 列表对不齐就整批不填，后面按老文案回退
-	if len(names) == len(ids) && len(PlayNames) == len(PlayList)-len(ids) {
-		PlayNames = append(PlayNames, names...)
+	// 名字列表永远和 id 列表等长，这一批对不齐就整批填空交给按 id 批量查名
+	for i := range ids {
+		name := ""
+		if len(names) == len(ids) {
+			name = names[i]
+		}
+		PlayNames = append(PlayNames, name)
 	}
 	return true
 }
@@ -140,29 +440,44 @@ func Prev() string {
 		// PlayNePlaylist(conf.Cfg.DefPlayListId, true)
 		// return "随机播放歌单" + conf.Cfg.DefPlayListId
 		// 不重新获取 直接随机当前播放列表
+		queueNamesAligned()
 		rand.Seed(time.Now().UnixNano())
 		rand.Shuffle(len(PlayList), func(i, j int) {
 			PlayList[i], PlayList[j] = PlayList[j], PlayList[i]
+			PlayNames[i], PlayNames[j] = PlayNames[j], PlayNames[i]
 		})
+		// 打乱是整表变化，算全新一版，下标从头开始
+		queueReplace(PlayList, PlayNames)
 		Next()
 		return "随机播放列表"
 	} else if PrevUrl != "" {
 		// 回上一首：能查到名字就显示名字，查不到还是"上一首"
+		backName := NowPlaying
 		echoSong(PrevId, "上一首")
-		if len(PlayList) == 0 {
-			PlayList = []string{NowUrl}
-		} else if NowId != "" {
-			PlayList = append([]string{NowId}, PlayList...)
+		queueNamesAligned()
+		// 正在播的这首放回待播放列表最前面（绝对下标不变），上一首成为当前曲（下标再 -1）
+		backId := NowUrl
+		if NowId != "" {
+			backId = NowId
+		}
+		prevId := PrevId
+		PlayList = append([]string{backId}, PlayList...)
+		PlayNames = append([]string{backName}, PlayNames...)
+		if queueBase > 0 {
+			queueBase--
+			queueCurIdx = queueBase - 1
 		} else {
-			PlayList = append([]string{NowUrl}, PlayList...)
+			queueCurIdx = -1
 		}
 		// 不清空的话会永远在这一首和上一首循环 变相清空PrevUrl
 		NowUrl = ""
 		NowId = ""
-		if PrevId != "" && conf.AppProto() {
-			app.Send("SONGID " + PrevId + " " + conf.Cfg.MusicApi)
+		if prevId != "" && conf.AppProto() {
+			app.Send("SONGID " + prevId + " " + conf.Cfg.MusicApi)
 		}
 		PlayUrl(PrevUrl)
+		// 上一首现在是当前播放曲（echoSong 已经设好 NowPlaying），NowId 也跟它对齐
+		NowId = prevId
 		return "上一首"
 	} else {
 		app.Send("ECHO 播放歌单" + conf.Cfg.DefPlayListId)
@@ -171,6 +486,8 @@ func Prev() string {
 		PrevUrl = ""
 		NowId = ""
 		if strings.HasPrefix(conf.Cfg.DefPlayListId, "http") {
+			// 直链播放不是从待播放队列里弹出来的
+			ClearQueueCurrent()
 			PlayUrl(conf.Cfg.DefPlayListId)
 			return "播放默认URL" + conf.Cfg.DefPlayListId
 		} else {
@@ -199,6 +516,7 @@ func Next() string {
 				if IsAlarm && fmAlarmFallback {
 					LoopMode = true
 					PlayList = append(PlayList, "http://127.0.0.1"+conf.Port+"/music.mp3")
+					PlayNames = append(PlayNames, "")
 					fmAlarmFallback = false
 				}
 				clearFM()
@@ -210,14 +528,9 @@ func Next() string {
 			conf.Cfg.NePlayed = append(conf.Cfg.NePlayed, NowId)
 		}
 		if len(PlayList) > 0 {
-			now := PlayList[0]
-			PlayList = append([]string(nil), PlayList[1:]...)
-			// 歌名列表和 PlayList 同下标，同步弹掉
-			nowName := ""
-			if len(PlayNames) > 0 {
-				nowName = PlayNames[0]
-				PlayNames = append([]string(nil), PlayNames[1:]...)
-			}
+			now, nowName := queuePopFront()
+			// 弹掉的这首就是新的当前曲，绝对下标是 queueBase-1
+			queueCurIdx = queueBase - 1
 			if now == "" {
 				log.Println("不是播放列表怎么有空的播放项目？")
 				continue
@@ -237,6 +550,7 @@ func Next() string {
 			}
 			if len(now) > 3 && (now[:4] == "http" || now[0] == '.' || now[0] == '/' || now[1] == ':') {
 				PlayUrl(now)
+				NowId = now
 				return now
 			} else {
 				if conf.AppProto() {
@@ -268,11 +582,7 @@ func NextN(n int) string {
 	}
 	// 跳过的歌没真正播放，不记入闹钟的已播记录
 	for i := 0; i < n-1 && len(PlayList) > 0; i++ {
-		PlayList = append([]string(nil), PlayList[1:]...)
-		// 歌名列表和 PlayList 同下标，同步弹掉
-		if len(PlayNames) > 0 {
-			PlayNames = append([]string(nil), PlayNames[1:]...)
-		}
+		queuePopFront()
 	}
 	return Next()
 }
@@ -311,8 +621,7 @@ func PlayNePlaylist(id string, random bool) string {
 			names = nil
 		}
 	}
-	PlayList = ids
-	PlayNames = names
+	queueReplace(ids, names)
 	if isFMPlaylist && len(ids) == 0 {
 		// 第一批都没拿到就别续播了，走原来的停止/兜底
 		clearFM()
@@ -335,8 +644,7 @@ func PlayNeMusicList(ids []string, id string, random bool) {
 			ids[i], ids[j] = ids[j], ids[i]
 		})
 	}
-	PlayList = ids
-	PlayNames = nil
+	queueReplace(ids, nil)
 	Next()
 }
 
@@ -360,13 +668,11 @@ func PlaySearch(keyword string) string {
 	LoopMode = false
 	clearFM()
 	PlayListId = ""
-	PlayList = ids
-	// 名字列表和 id 列表对不齐就整批不填，回退到单独查歌名
-	if len(names) == len(ids) {
-		PlayNames = names
-	} else {
-		PlayNames = nil
+	// 名字列表和 id 列表对不齐就整批不填，后面按 id 批量查歌名
+	if len(names) != len(ids) {
+		names = nil
 	}
+	queueReplace(ids, names)
 	Next()
 	// 前面几首可能都因为 VIP/没版权拿不到地址，播到的是第几首以播放器的状态为准
 	if NowPlaying != "" {
@@ -384,6 +690,8 @@ func PlayNeMusic(id string, loopMode bool) {
 	PrevRdmFlag = true
 	LoopMode = loopMode
 	clearFM()
+	// 单曲不是从待播放队列里弹出来的，列表里不把它当当前项
+	ClearQueueCurrent()
 	if conf.AppProto() {
 		app.Send("SONGID " + id + " " + conf.Cfg.MusicApi)
 	}
@@ -456,8 +764,12 @@ func Stop() {
 		conf.Save()
 		NowId = ""
 	}
-	NowId = ""
+	// 待播放列表清空算新的一版
 	PlayList = []string{}
+	PlayNames = []string{}
+	QueueRev++
+	queueBase = 0
+	queueCurIdx = -1
 	IsPaused = false
 	if conf.AppProto() {
 		app.Send("STOP")
@@ -653,7 +965,7 @@ func PlayAlarm() {
 	SetVol(conf.Cfg.VolAlarm)
 	// 预下载天气信息
 	go DownWeather()
-	PlayList = []string{}
+	queueReplace(nil, nil)
 	isFM := nemusic.IsFMID(conf.Cfg.NePlayListId)
 	isFMPlaylist = isFM
 	fmAlarmFallback = isFM
@@ -705,10 +1017,14 @@ func PlayAlarm() {
 			}
 		}
 		rand.Seed(time.Now().UnixNano())
+		// 普通闹钟歌单有筛选和随机，名字列表对不上，只留空交给按 id 批量查名；
+		// FM 的名字是接口自带的，跟着一起打乱就能直接显示
+		alarmNames := make([]string, len(ids))
 		if isFM && len(fmNames) == len(ids) {
+			copy(alarmNames, fmNames)
 			rand.Shuffle(len(ids), func(i, j int) {
 				ids[i], ids[j] = ids[j], ids[i]
-				fmNames[i], fmNames[j] = fmNames[j], fmNames[i]
+				alarmNames[i], alarmNames[j] = alarmNames[j], alarmNames[i]
 			})
 		} else {
 			rand.Shuffle(len(ids), func(i, j int) {
@@ -718,22 +1034,15 @@ func PlayAlarm() {
 		// 万一歌单里的歌曲都放不了呢。FM 的兜底留到下一批取不到时再放，
 		// 否则会插在两批中间。
 		if isFM {
-			PlayList = append([]string(nil), ids...)
+			queueReplace(ids, alarmNames)
 		} else {
-			PlayList = append(ids, "http://127.0.0.1"+conf.Port+"/music.mp3")
-		}
-		// 普通闹钟歌单有筛选和随机，名字列表对不上，清空交给回退文案；
-		// FM 的名字是接口自带的，跟着一起打乱就能直接显示
-		if isFM {
-			PlayNames = fmNames
-		} else {
-			PlayNames = nil
+			queueReplace(append(ids, "http://127.0.0.1"+conf.Port+"/music.mp3"), nil)
 		}
 		if len(PlayList) == 0 {
 			// 你该不是在拿咩咩寻开心吧
 			log.Println("这歌单没一首能放的！你该不是在拿咩咩寻开心吧！")
 			LoopMode = true
-			PlayList = append(PlayList, "http://127.0.0.1"+conf.Port+"/music.mp3")
+			queueReplace([]string{"http://127.0.0.1" + conf.Port + "/music.mp3"}, nil)
 		}
 		conf.Save()
 		Next()

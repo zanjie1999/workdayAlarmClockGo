@@ -381,6 +381,59 @@ a, button, label, select, input {
     display: none;
 }
 
+/* 首页状态卡片可点击展开待播放列表 */
+.status-toggle {
+    cursor: pointer;
+}
+
+.queue-box {
+    background-color: #ffffff;
+    border: 1px solid #e3e5ea;
+    border-radius: 14px;
+    -webkit-border-radius: 14px;
+    margin: -6px 0 14px;
+    padding: 6px 0;
+}
+
+.queue-list {
+    max-height: 240px;
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+}
+
+.queue-item {
+    padding: 9px 16px;
+    font-size: 15px;
+    line-height: 1.5;
+    color: #111418;
+    border-bottom: 1px solid #f0f1f5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+
+.queue-item:last-child {
+    border-bottom: 0;
+}
+
+.queue-item.current {
+    color: #3498db;
+    font-weight: 600;
+    background-color: #f2f8fd;
+}
+
+.queue-tip {
+    padding: 4px 16px 6px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: #9aa1ad;
+}
+
+.queue-tip:empty {
+    display: none;
+}
+
 /* ========== 4 控件 ========== */
 button,
 .btn {
@@ -681,9 +734,20 @@ table {
     .card,
     .box,
     .status,
+    .queue-box,
     #alarms {
         background-color: #1a1d23;
         border-color: #2b2f37;
+    }
+
+    .queue-item {
+        color: #e9eaee;
+        border-bottom-color: #262a32;
+    }
+
+    .queue-item.current {
+        color: #4aa8e8;
+        background-color: #1f2a36;
     }
 
     .page-head .brand {

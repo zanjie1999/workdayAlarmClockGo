@@ -39,6 +39,15 @@ type SongNamer interface {
 	SongName(id string) (string, error)
 }
 
+// SongNameBatch 批量查曲名时一次最多带多少个 id（待播放列表一页也是这么多条）
+const SongNameBatch = 15
+
+// BatchSongNamer 可选能力：能按一堆 id 一次批量查曲名（比如 song/detail?ids=[...]）。
+// 返回 id → 曲名，查不到或无效的 id 不出现在 map 里；返回顺序不保证，不能按下标对。
+type BatchSongNamer interface {
+	SongNames(ids []string) (map[string]string, error)
+}
+
 // FMProvider 可选能力：支持私人FM的来源实现它。
 // 私人FM不是固定歌单，一次只返回一批，播放端放完再取下一批。
 type FMProvider interface {

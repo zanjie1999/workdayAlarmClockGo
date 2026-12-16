@@ -191,6 +191,70 @@ func SongName(id string) string {
 	return name
 }
 
+// CachedSongName 只读曲名缓存，不触发网络；没有返回空串。
+func CachedSongName(id string) string {
+	if v, ok := songNameCache.Load(strings.TrimSpace(id)); ok {
+		return v.(string)
+	}
+	return ""
+}
+
+// SongNames 批量查曲名：先查缓存，剩下的按 SongNameBatch 个一组问平台；
+// 平台没有批量能力就退回逐首 SongName。查到的写缓存，查不到的留空下次还能重试。
+func SongNames(ids []string) map[string]string {
+	out := make(map[string]string, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	pending := make([]string, 0, len(ids))
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || isLocalPath(id) || strings.HasPrefix(id, "http") {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		if v, ok := songNameCache.Load(id); ok {
+			out[id] = v.(string)
+			continue
+		}
+		pending = append(pending, id)
+	}
+	if len(pending) == 0 {
+		return out
+	}
+	namer, ok := Current().(BatchSongNamer)
+	if !ok {
+		for _, id := range pending {
+			if name := SongName(id); name != "" {
+				out[id] = name
+			}
+		}
+		return out
+	}
+	for len(pending) > 0 {
+		n := SongNameBatch
+		if len(pending) < n {
+			n = len(pending)
+		}
+		chunk := pending[:n]
+		pending = pending[n:]
+		got, err := namer.SongNames(chunk)
+		if err != nil {
+			log.Println("批量获取歌曲名出错", err)
+			continue
+		}
+		for id, name := range got {
+			if name == "" {
+				continue
+			}
+			songNameCache.Store(id, name)
+			out[id] = name
+		}
+	}
+	return out
+}
+
 func trimLabel(s string, maxRunes int) string {
 	r := []rune(strings.TrimSpace(s))
 	if len(r) <= maxRunes {

@@ -281,8 +281,41 @@ func Run(cmd string) string {
 	}
 
 	switch {
+	case strings.HasPrefix(cmd, "qlist"):
+		// qlist <rev> <start>：外壳拉待播放列表一页（固定 15 条），回复走 stdout
+		// QLIST <rev> <first> <total> / QITEM <index> <name...> ×≤15 / QEND <rev>
+		fields := strings.Fields(cmd)
+		rev, start := 0, 0
+		if len(fields) > 1 {
+			rev, _ = strconv.Atoi(fields[1])
+		}
+		if len(fields) > 2 {
+			start, _ = strconv.Atoi(fields[2])
+		}
+		player.QueuePipeReplyList(rev, start)
+		return "ok"
+	case strings.HasPrefix(cmd, "qjump"):
+		// qjump <rev> <index>：点了待播放列表里绝对下标 index 的那一行
+		fields := strings.Fields(cmd)
+		ok := false
+		if len(fields) > 2 {
+			rev, err1 := strconv.Atoi(fields[1])
+			index, err2 := strconv.Atoi(fields[2])
+			if err1 == nil && err2 == nil {
+				ok = player.QueueJump(rev, index)
+			}
+		}
+		rev, first, total := player.QueueState()
+		state := strconv.Itoa(rev) + " " + strconv.Itoa(first) + " " + strconv.Itoa(total)
+		if ok {
+			app.SendLocal("QJUMP OK " + state)
+		} else {
+			app.SendLocal("QJUMP FAIL " + state)
+		}
+		return "ok"
 	case strings.HasPrefix(cmd, "play "):
 		player.ClearFM()
+		player.ClearQueueCurrent()
 		player.PlayUrl(cmd[5:])
 		return "开始播放链接"
 	case strings.HasPrefix(cmd, "vol "):

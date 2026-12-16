@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "59.0"
+	VERSION  = "60.0"
 	lasthhmm = ""
 )
 
@@ -223,8 +223,9 @@ func shellInput() {
 					// 不完整的半行可能是正在写入的next，不动它
 					break
 				}
-				if strings.TrimSpace(string(buf[:i])) == "next" {
-					break // 停在第一条next上，交给主循环防抖处理
+				line := strings.TrimSpace(string(buf[:i]))
+				if line == "next" || strings.HasPrefix(line, "qlist") || strings.HasPrefix(line, "qjump") {
+					break // 停在要保留的命令上：next 防抖、外壳的待播放列表请求不能丢
 				}
 				reader.Discard(i + 1)
 			}

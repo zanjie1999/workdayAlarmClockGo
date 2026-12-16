@@ -20,7 +20,12 @@
             </div>
         </header>
 
-        <div class="status" id="statusMsg"></div>
+        <div class="status status-toggle" id="statusMsg" title="点击展开/收起待播放列表"></div>
+
+        <div class="queue-box" id="queueBox" hidden>
+            <div class="queue-list" id="queueList"></div>
+            <div class="queue-tip" id="queueTip"></div>
+        </div>
 
         <section class="card card-flush">
             <div class="btn-row">
@@ -177,6 +182,149 @@
             }
             return url || '';
         }
+        // ===== 待播放列表：点状态卡片向下展开，每页 15 条滚动到底懒加载 =====
+        // 页码由浏览器自己维护，服务端只按 page 回一页；rev 对不上说明列表整体换过，清空重拉
+        var queueOpen = false;
+        var queueLoading = false;
+        var queueRev = 0;
+        var queueFirst = 0;
+        var queueTotal = 0;
+        var queuePage = 0;
+        var queueHasMore = false;
+        var queueItems = [];
+        // 上一次 /status 里的待播放状态，用来判断列表是否要重拉（焦点回来/定时轮询）
+        var statusQueueRev = null;
+        var statusQueueIdx = null;
+
+        function escapeHtml(s) {
+            return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        function renderQueue() {
+            var html = '';
+            for (var i = 0; i < queueItems.length; i++) {
+                var it = queueItems[i];
+                var name = it.name ? escapeHtml(it.name) : ('歌曲 ' + escapeHtml(it.id));
+                var cls = 'queue-item' + (it.index === queueFirst ? ' current' : '');
+                html += '<div class="' + cls + '" onclick="jumpQueue(' + it.index + ')">' + name + '</div>';
+            }
+            document.getElementById('queueList').innerHTML = html;
+            document.getElementById('queueTip').innerHTML = queueLoading ? '加载中…' :
+                (queueItems.length ? '' : '没有待播放歌曲');
+            // 一页填不满容器就不会有滚动事件，还有下一页就接着补
+            var list = document.getElementById('queueList');
+            if (queueOpen && !queueLoading && queueHasMore && list.scrollHeight <= list.clientHeight + 4) {
+                loadQueuePage();
+            }
+        }
+
+        function resetQueue() {
+            queueItems = [];
+            queuePage = 0;
+            queueHasMore = true;
+            queueRev = 0;
+            queueFirst = 0;
+            queueTotal = 0;
+        }
+
+        function toggleQueue() {
+            queueOpen = !queueOpen;
+            var box = document.getElementById('queueBox');
+            if (!queueOpen) {
+                box.hidden = true;
+                return;
+            }
+            box.hidden = false;
+            resetQueue();
+            renderQueue();
+            loadQueuePage();
+        }
+
+        function jumpQueue(index) {
+            if (index === queueFirst) return; // 点当前正在播的这首不处理
+            var xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/queue/jump', true);
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            xhr.onreadystatechange = function() {
+                if (xhr.readyState != 4) return;
+                var d = null;
+                try { d = JSON.parse(xhr.responseText); } catch (e) {}
+                // 不管成功失败都按最新状态从第一页重拉
+                queueItems = [];
+                queuePage = 0;
+                queueHasMore = true;
+                if (d) {
+                    queueRev = d.rev;
+                    queueFirst = d.first;
+                    queueTotal = d.total;
+                }
+                renderQueue();
+                loadQueuePage();
+            };
+            xhr.send(JSON.stringify({rev: queueRev, index: index}));
+        }
+
+        function loadQueuePage() {
+            if (!queueOpen || queueLoading) return;
+            if (queuePage > 0 && !queueHasMore) return;
+            queueLoading = true;
+            var tip = document.getElementById('queueTip');
+            if (tip) tip.innerHTML = '加载中…';
+            var sentRev = queueRev;
+            var sentPage = queuePage;
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', '/api/queue?rev=' + sentRev + '&page=' + sentPage + '&t=' + Date.now(), true);
+            xhr.onreadystatechange = function() {
+                if (xhr.readyState != 4) return;
+                queueLoading = false;
+                if (!queueOpen) return;
+                if (xhr.status != 200) {
+                    document.getElementById('queueTip').innerHTML = '加载失败';
+                    return;
+                }
+                var d = JSON.parse(xhr.responseText);
+                var page = sentPage;
+                if (d.rev != sentRev) {
+                    // 服务端列表整体换过/清空过：这份就是最新第一页，清空重填
+                    queueItems = [];
+                    page = 0;
+                    queueRev = d.rev;
+                } else if (d.first != queueFirst) {
+                    // 切歌/上一首导致首行下标移动：丢掉旧列表，从第一页重拉
+                    queueItems = [];
+                    queuePage = 0;
+                    queueHasMore = true;
+                    queueFirst = d.first;
+                    queueTotal = d.total;
+                    renderQueue();
+                    loadQueuePage();
+                    return;
+                }
+                queueFirst = d.first;
+                queueTotal = d.total;
+                for (var i = 0; i < d.items.length; i++) {
+                    var it = d.items[i];
+                    if (it.index < queueFirst) continue;
+                    var found = false;
+                    for (var k = 0; k < queueItems.length; k++) {
+                        if (queueItems[k].index === it.index) {
+                            queueItems[k] = it;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) queueItems.push(it);
+                }
+                queueItems.sort(function(a, b) { return a.index - b.index; });
+                queuePage = page + 1;
+                var last = queueItems.length ? queueItems[queueItems.length - 1].index : queueFirst - 1;
+                queueHasMore = (last + 1) < queueTotal;
+                renderQueue();
+            };
+            xhr.send();
+        }
+
         // 状态信息
         function getStatus() {
             var xhr = new XMLHttpRequest();
@@ -206,6 +354,16 @@
                     if (d.version) {
                         document.getElementById('ver').innerHTML = 'v' + d.version;
                     }
+                    // 列表展开着的时候，当前项变了（切歌/上一首）或列表版本变了就重拉第一页
+                    var queueChanged = statusQueueRev !== null &&
+                        (d.queueRev != statusQueueRev || d.queueIdx != statusQueueIdx);
+                    statusQueueRev = d.queueRev;
+                    statusQueueIdx = d.queueIdx;
+                    if (queueOpen && queueChanged) {
+                        resetQueue();
+                        renderQueue();
+                        loadQueuePage();
+                    }
                 }
             }
             xhr.send();
@@ -229,6 +387,21 @@
         window.onload = function () {
             restoreInputs();
             getStatus();
+            // 点状态卡片展开/收起待播放列表（点里面的歌名链接不算）
+            document.getElementById('statusMsg').onclick = function(e) {
+                e = e || window.event;
+                var t = e.target || e.srcElement;
+                if (t && t.tagName && String(t.tagName).toLowerCase() === 'a') return;
+                toggleQueue();
+            };
+            var ql = document.getElementById('queueList');
+            if (ql) {
+                ql.onscroll = function() {
+                    if (this.scrollTop + this.clientHeight >= this.scrollHeight - 20) {
+                        loadQueuePage();
+                    }
+                };
+            }
         };
         // 切回来时立刻刷一次
         window.onfocus = getStatus;

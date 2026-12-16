@@ -383,6 +383,7 @@ func Init(urlPrefix string) *gin.Engine {
 		loopMode := c.Query("loopMode") != ""
 		player.LoopMode = loopMode
 		player.ClearFM()
+		player.ClearQueueCurrent()
 		player.PlayUrl(url)
 		s := "<h2>播放" + url + "</h2>"
 		if loopMode {
@@ -1020,9 +1021,35 @@ func Init(urlPrefix string) *gin.Engine {
 			"isWorkDay": conf.IsWorkDay,
 			// 当前是否运行在 Android App 里，index 页面据此显示不同按钮
 			"isApp": conf.IsApp,
+			// 待播放列表版本和当前播放下标：index 展开列表时据此判断要不要重拉
+			"queueRev": player.QueueRev,
+			"queueIdx": player.QueueCurrentIndex(),
 			// 当前版本号
 			"version": update.Current(),
 		})
+	})
+
+	// 待播放列表分页：page 由浏览器自己维护（从 0 开始），每次固定回 15 条。
+	// 只读快照，不碰管道（Android/LVGL）那边的内容和回复
+	root.GET("/api/queue", func(c *gin.Context) {
+		rev, _ := strconv.Atoi(c.Query("rev"))
+		page, _ := strconv.Atoi(c.Query("page"))
+		c.JSON(http.StatusOK, player.QueuePage(rev, page))
+	})
+
+	// 待播放列表点某一行跳到那首
+	root.POST("/api/queue/jump", func(c *gin.Context) {
+		var body struct {
+			Rev   int `json:"rev"`
+			Index int `json:"index"`
+		}
+		if err := c.ShouldBindJSON(&body); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"ok": false, "error": "参数错误"})
+			return
+		}
+		ok := player.QueueJump(body.Rev, body.Index)
+		rev, first, total := player.QueueState()
+		c.JSON(http.StatusOK, gin.H{"ok": ok, "rev": rev, "first": first, "total": total})
 	})
 
 	// 天气api
