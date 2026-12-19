@@ -317,6 +317,9 @@ func QueuePage(rev, page int) QueueSnapshot {
 	if rev != 0 && rev != QueueRev {
 		page = 0
 	}
+	if isFMPlaylist && queueTotal()-queueFirst() < 2 {
+		loadFMBatch()
+	}
 	first := queueFirst()
 	start := first + page*QueuePageSize
 	snap := queuePageAt(start, true, false)
@@ -335,6 +338,9 @@ func QueuePipeReplyList(rev, start int) {
 		if rev != 0 && rev != QueueRev {
 			// 版本变了：重发最新第一页，客户端看到 rev 变了会清表重填
 			start = -1
+		}
+		if isFMPlaylist && queueTotal()-queueFirst() < 2 {
+			loadFMBatch()
 		}
 		snap := queuePageAt(start, true, true)
 		app.SendLocal("QLIST " + strconv.Itoa(snap.Rev) + " " + strconv.Itoa(snap.First) + " " + strconv.Itoa(snap.Total))
