@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 	"workdayAlarmClock/app"
@@ -248,9 +249,10 @@ func GetWeather(code string) string {
 				msg += fmt.Sprintf("最低比昨天低%d度，", conf.Cfg.LastdayFd-conf.Cfg.TodayFd)
 			}
 
-			msg += "现在" + sk["weather"] + "，" + sk["temp"] + "度。" + alarm
+			feels := fmt.Sprintf("%.0f", feelsLike(sk))
+			msg += "现在" + sk["weather"] + "，" + sk["temp"] + "度，体感" + feels + "度。" + alarm
 			// 给android返回当前天气
-			app.SendLocal("WEATHER " + sk["weather"] + sk["temp"] + "℃")
+			app.SendLocal("WEATHER " + sk["weather"] + sk["temp"] + "℃(" + feels + "℃)")
 			// xx区发布雷雨大风红色预警信号 之类的信息
 			app.SendLocal("WEATHERAL " + shortAlarm(alarm))
 			return msg
@@ -260,6 +262,35 @@ func GetWeather(code string) string {
 		}
 	}
 	return ""
+}
+
+// 体感温度
+// 用 Steadman 表观温度（气温+湿度+风速）
+func feelsLike(sk map[string]string) float64 {
+	t, ok := leadingNumber(sk["temp"])
+	rh, hasRh := leadingNumber(sk["sd"])
+	if !ok || !hasRh {
+		return 0
+	}
+	// 解析不了（比如“微风”）就当没风
+	wind, _ := leadingNumber(sk["wse"])
+	// e 是水汽压（hPa），风速换算成 m/s
+	e := rh / 100 * 6.105 * math.Exp(17.27*t/(237.7+t))
+	feels := math.Round(t + 0.33*e - 0.70*(wind/3.6) - 4.00)
+	return feels
+}
+
+// leadingNumber 取字符串开头的数字，比如 "69%"、"10km/h"、"-3.6"
+func leadingNumber(s string) (float64, bool) {
+	i := 0
+	if i < len(s) && (s[i] == '-' || s[i] == '+') {
+		i++
+	}
+	for i < len(s) && (s[i] >= '0' && s[i] <= '9' || s[i] == '.') {
+		i++
+	}
+	f, err := strconv.ParseFloat(s[:i], 64)
+	return f, err == nil
 }
 
 func shortAlarm(s string) string {
