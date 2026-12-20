@@ -328,6 +328,15 @@ func Init(urlPrefix string) *gin.Engine {
 		c.Data(http.StatusOK, "application/json; charset=utf-8", []byte(command.Status()))
 	})
 
+	root.GET("/wol", func(c *gin.Context) {
+		mac := c.Query("mac")
+		out := "已广播唤醒包 " + mac
+		if err := command.SendWOL(mac); err != nil {
+			out = "唤醒失败: " + err.Error()
+		}
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h2>"+out+"</h2>"+js2home))
+	})
+
 	root.GET("/prev", func(c *gin.Context) {
 		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("<h2>"+player.Prev()+"</h2>"+js2home))
 	})

@@ -158,6 +158,34 @@ ffmpeg -f lavfi -i "ddagrab=output_idx=0:framerate=30:draw_mouse=1" -vf "hwdownl
 可以发送http请求到 `/ai` 来唤醒小智，也可以使用 `/aistop` 来停止小智，或者使用 `ai` 和 `aistop` 命令，在停止时 `stop` 将会触发 `ai`，这样可以复用停止按钮    
 设置里可以打开「触发智能启停」：开着时语音唤醒词的行为保持不变，而 `/ai`、语音 `ai`、stop 键变成按状态动作——待机时唤醒，聆听时结束这一轮，其他状态（思考/播报）打断    
 
+**一定要在小智控制台关闭“音乐”这一项官方服务** 不然播放歌曲时会出现混乱  
+修改角色介绍，可以在最后追加你想播放的歌单  
+```text
+
+## 歌单ID
+17373341336：只有神知道的世界
+
+## 歌曲ID
+1973314938：致爱
+
+## wol开电脑mac地址
+00:11:22:33:44:55：台式机
+
+## 电台play地址
+https://lhttp-hw.qtfm.cn/live/1260/64k.mp3：广东音乐之声
+```
+
+### 广播电台
+打开蜓FM https://www.qtfm.cn/radiopage  
+点开想要的电台，最后的数字就是id，比如广东音乐之声：https://www.qtfm.cn/radios/1260
+用播放url播放即可：
+```
+https://lhttp-hw.qtfm.cn/live/数字id/64k.mp3
+```
+同理，他也可以填到闹钟歌单和默认歌单的输入框里，或是小智的角色介绍中
+
+### 播放nas的音乐
+请部署[httpRandomMusic](https://github.com/zanjie1999/httpRandomMusic)  
 
 ## 如何使用
 #### 如果你想在没有nohup的系统下在后台运行，你需要这样启动，不然会被系统杀掉
@@ -287,6 +315,8 @@ checkupdate
 update
 # 获取系统信息
 sysinfo
+# wol网络唤醒
+wol MAC地址
 ```
 
 ## 特殊设备适配

@@ -18,15 +18,30 @@ import (
 )
 
 var broadcastAddr *net.UDPAddr
+var WolBroadcastAddr *net.UDPAddr
 
+// 初始化广播地址，复用一下给wol
 func Init() {
 	var err error
-	broadcastAddr, err = getBroadcastAddress(25525)
+	broadcastIp, err := getBroadcastAddress()
 	if err != nil {
 		log.Println("警告: 无法获取广播地址，使用有限广播地址:", err)
 		broadcastAddr = &net.UDPAddr{
 			IP:   net.IPv4(255, 255, 255, 255),
 			Port: 25525,
+		}
+		WolBroadcastAddr = &net.UDPAddr{
+			IP:   net.IPv4(255, 255, 255, 255),
+			Port: 9,
+		}
+	} else {
+		broadcastAddr = &net.UDPAddr{
+			IP:   broadcastIp,
+			Port: 25525,
+		}
+		WolBroadcastAddr = &net.UDPAddr{
+			IP:   broadcastIp,
+			Port: 9,
 		}
 	}
 }
@@ -146,7 +161,7 @@ func GetLocalIP() (string, error) {
 }
 
 // 获取广播地址
-func getBroadcastAddress(port int) (*net.UDPAddr, error) {
+func getBroadcastAddress() (net.IP, error) {
 	interfaces, err := net.Interfaces()
 	if err != nil {
 		return nil, err
@@ -172,10 +187,7 @@ func getBroadcastAddress(port int) (*net.UDPAddr, error) {
 						for i := range ip {
 							broadcast[i] = ip[i] | ^mask[i]
 						}
-						return &net.UDPAddr{
-							IP:   broadcast,
-							Port: port,
-						}, nil
+						return broadcast, nil
 					}
 				}
 			}

@@ -7,6 +7,7 @@ package command
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os"
 	"runtime"
 	"sort"
@@ -108,6 +109,13 @@ func Parse(raw string) (string, bool) {
 			return "", false
 		}
 		return "search " + keyword, true
+
+	case "wol":
+		mac, ok := normalizeKeyword(strings.Join(parts[1:], ""))
+		if !ok {
+			return "", false
+		}
+		return "wol " + mac, true
 
 	case "alarmadd", "alarmdel":
 		if len(parts) != 3 {
@@ -345,6 +353,14 @@ func Run(cmd string) string {
 		}
 		player.StopUnix = 0
 		return "已取消定时停止"
+	case strings.HasPrefix(cmd, "wol "):
+		mac := strings.TrimSpace(cmd[4:])
+		out := "已广播唤醒包 " + mac
+		if err := SendWOL(mac); err != nil {
+			out = "唤醒失败: " + err.Error()
+		}
+		fmt.Println(out)
+		return out
 	case strings.HasPrefix(cmd, "alarmadd "):
 		hhmm, typeS := alarm.Args(cmd[9:])
 		if !alarm.Add(hhmm, typeS) {
@@ -359,6 +375,29 @@ func Run(cmd string) string {
 		return "已删除闹钟 " + hhmm
 	}
 	return ""
+}
+
+// wol网络唤醒
+func SendWOL(mac string) error {
+	hw, err := net.ParseMAC(mac)
+	if err != nil || len(hw) != 6 {
+		return fmt.Errorf("MAC地址不合法")
+	}
+	packet := append(bytes.Repeat([]byte{0xff}, 6), bytes.Repeat(hw, 16)...)
+	if app.WolBroadcastAddr == nil {
+		app.Init()
+	}
+	conn, err := net.DialUDP("udp", nil, app.WolBroadcastAddr)
+	if err != nil {
+		app.Init()
+		return fmt.Errorf("无法连接广播地址: %v", err)
+	}
+	defer conn.Close()
+	_, err = conn.Write(packet)
+	if err != nil {
+		return fmt.Errorf("发送唤醒包失败: %v", err)
+	}
+	return nil
 }
 
 // Status 设备状态，一行紧凑 JSON，直接当 MCP 工具结果返回。
