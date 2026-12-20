@@ -67,7 +67,7 @@ func timeJob() {
 		if !conf.WorkDayApiErr {
 			weather.GetWeather("")
 			nemusic.RefreshCookie()
-			go checkUpdate()
+			go checkUpdate(true)
 		}
 	}
 	if hhmm == "0000" {
@@ -82,7 +82,7 @@ func timeJob() {
 	}
 	if hhmm == "2233" {
 		// 自动检查更新
-		go checkUpdate()
+		go checkUpdate(false)
 	}
 	if dayTypeList, ok := conf.Cfg.Alarm[hhmm]; ok {
 		// 增加 同时间 多类型 的闹钟支持
@@ -175,7 +175,7 @@ func shellInput() {
 			case "weather":
 				weather.GetWeather("")
 			case "update":
-				go checkUpdate()
+				go checkUpdate(true)
 			case "sysinfo":
 				if conf.IsApp {
 					app.SendLocal("SYSINFO")
@@ -240,7 +240,7 @@ func updateRepo() string {
 	return "zanjie1999/workdayAlarmClockGo"
 }
 
-func checkUpdate() {
+func checkUpdate(echo bool) {
 	fmt.Println("\n在哔哩哔哩/公众号关注 郑羊羊 查看使用教程\n免费开源，禁止商用，如为购买所得，请举报退款")
 	for i := 0; i < 3; i++ {
 		// 检查更新
@@ -253,11 +253,14 @@ func checkUpdate() {
 		}
 		// 只有远端版本比当前新才提示，当前版本更高（自己编译的）不提示
 		if !p.HasUpdate {
-			app.SendLocal("ECHO 当前已是最新版本 v" + VERSION)
 			log.Println("当前已是最新版本 v"+VERSION+" 开源仓库：", update.RepoURL())
-			// 把显示重置回去
-			time.Sleep(5 * time.Second)
-			app.SendLocal("ECHO ")
+			if echo {
+				app.SendLocal("ECHO 当前已是最新版本 v" + VERSION)
+				// 把显示重置回去
+				time.Sleep(5 * time.Second)
+				ip, _ := app.GetLocalIP()
+				app.SendLocal("ECHO 访问http://" + ip + conf.Port)
+			}
 			return
 		}
 		app.SendLocal("ECHO 有新版本v" + p.Latest)
@@ -397,7 +400,7 @@ func main() {
 	// LVGL 模式：每秒往 stdout 报 POS/DUR/VOL（内部自己判断 IsLvgl）
 	player.StartReporter()
 	timeJob()
-	go checkUpdate()
+	go checkUpdate(true)
 	go nemusic.RefreshCookie()
 	run := router.Init("/")
 	port := conf.Cfg.Port
