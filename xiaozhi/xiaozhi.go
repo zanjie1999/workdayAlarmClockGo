@@ -102,6 +102,7 @@ func Start(opts Options) error {
 	opts.Cfg = conf.NormalizeXiaozhi(opts.Cfg)
 	opts.Cfg.DeviceMac = conf.Cfg.Xiaozhi.DeviceMac
 	opts.Cfg.ClientId = conf.Cfg.Xiaozhi.ClientId
+	womicConfigureInput(opts.ALSAInput)
 
 	ctx, cancelFn := context.WithCancel(context.Background())
 	trig := make(chan struct{}, 1)
@@ -763,13 +764,21 @@ func (a *audioIO) StartCapture(onFrame func([]int16, float64)) error {
 	// 新一轮采集：增益状态从零开始。打断恢复那条路（采集没停）走不到这里，
 	// 增益自然保留，不会每次挂回来都跳一下。
 	beginCapture()
+	// 小智要开麦了：先同步停掉 WO Mic 的兜底采集把麦克风让出来
+	womicBeforeXiaozhiCapture()
 
 	logf := func(s string) { log.Println("小智音频：", s) }
 	logf("自动增益=" + onOff(conf.Cfg.Xiaozhi.AutoGain))
 
+	// 小智的每帧上行音频顺便旁路一份给 WO Mic 服务（拷贝/入队，不阻塞采集）
+	wrapped := func(pcm []int16, rawRMS float64) {
+		womicTapFrame(pcm)
+		onFrame(pcm, rawRMS)
+	}
+
 	// 有厂商四麦前端就用它：波束、降噪、AEC 都在那边做完了，音质比裸麦好一截
 	if rnsAvailable() {
-		if err := startRNSCapture(onFrame, logf); err != nil {
+		if err := startRNSCapture(wrapped, logf); err != nil {
 			logf("接四麦前端失败，退回系统录音：" + err.Error())
 		} else {
 			a.rns = true
@@ -780,11 +789,12 @@ func (a *audioIO) StartCapture(onFrame func([]int16, float64)) error {
 
 	src, err := openCapture(a.deviceIn, logf)
 	if err != nil {
+		womicOnXiaozhiCaptureEnded()
 		return err
 	}
 	a.src = src
 	a.backend = fmt.Sprintf("%s(%dch)", src.Backend(), src.Channels())
-	src.start(onFrame)
+	src.start(wrapped)
 	return nil
 }
 
@@ -794,6 +804,7 @@ func (a *audioIO) StopCapture() {
 	if a.rns {
 		stopRNSCapture()
 		a.rns = false
+		womicOnXiaozhiCaptureEnded()
 		return
 	}
 	if a.src == nil {
@@ -801,6 +812,7 @@ func (a *audioIO) StopCapture() {
 	}
 	a.src.close()
 	a.src = nil
+	womicOnXiaozhiCaptureEnded()
 }
 
 func (a *audioIO) Play(pcm []int16, rate int) error { return a.sink.Play(pcm, rate) }

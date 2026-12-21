@@ -110,6 +110,10 @@ macOS直接用上位机 [loopbackPost-mac]([https://github.com/zanjie1999/loopba
 ffmpeg -f dshow -i audio="立体声混音 (Realtek High Definition Audio)" -acodec pcm_s16le -ar 44100 -ac 2 -f s16le - | curl.exe -T - "http://192.168.1.147:8080/aplay?rate=44100&channels=2"
 ```
 
+### WoMic麦克风
+兼容WoMic的电脑端，但可以提供更好的音质，并且能与小智AI语音唤醒共用麦克风  
+在Web端的“小智AI”设置中中勾选“WoMic麦克风”即可开启，然后直接用电脑端端Wo Mic Client连接即可，连接后会有“嘟”的提示音  
+
 ### Linux和Android端当电脑的显示器
 其实就是把画面刷到fb0，简单粗暴，无需任何依赖就能直接显示，缺点是没有硬件加速，比较吃音箱CPU，支持双缓冲，小分辨率下丝滑  
 只要把mjpg的画面推到 `/fb` 就可以了，fb0的详细信息可以通过 `/fbinfo` 获取到  

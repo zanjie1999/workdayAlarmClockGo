@@ -733,6 +733,9 @@ func Init(urlPrefix string) *gin.Engine {
 		if v := c.Query("wakeEnabled"); v != "" {
 			x.WakeEnabled = queryBool(v)
 		}
+		if v := c.Query("womicEnabled"); v != "" {
+			x.WoMicEnabled = queryBool(v)
+		}
 		if v := c.Query("disableWakeDuringPlayback"); v != "" {
 			x.DisableWakeDuringPlayback = queryBool(v)
 		}
@@ -790,6 +793,20 @@ func Init(urlPrefix string) *gin.Engine {
 			}
 		} else {
 			xiaozhi.Stop()
+		}
+
+		// WoMic麦克风开关：Linux 本机起停 WO Mic 兼容服务（其他形态没有本机实现）
+		if xiaozhi.Available() {
+			if x.WoMicEnabled {
+				if err := xiaozhi.StartWoMic(xiaozhi.WoMicOptions{Port: xiaozhi.WoMicDefaultPort}); err != nil {
+					log.Println("WoMic启动失败", err)
+					if warning == "" {
+						warning = "WoMic启动失败：" + err.Error()
+					}
+				}
+			} else {
+				xiaozhi.StopWoMic()
+			}
 		}
 
 		out := x
