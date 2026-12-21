@@ -23,6 +23,7 @@ typedef struct {
 	unsigned int rate;
 	unsigned int channels;
 	unsigned int frame_bytes;
+	int capture;
 } wx_pcm;
 
 static wx_pcm *wx_pcm_open(const char *dev, int stream, unsigned int rate, int channels) {
@@ -58,10 +59,18 @@ static wx_pcm *wx_pcm_open(const char *dev, int stream, unsigned int rate, int c
 	// 20ms 周期、80ms 缓冲：够稳又不至于延迟太大
 	unsigned int period = 20000;
 	dir2 = 0;
-	__snd_pcm_hw_params_set_period_time_near(p->pcm, hw, &period, &dir2);
+	if (__snd_pcm_hw_params_set_period_time_near(p->pcm, hw, &period, &dir2) < 0) {
+		snd_pcm_close(p->pcm);
+		free(p);
+		return NULL;
+	}
 	unsigned int buffer = 80000;
 	dir2 = 0;
-	__snd_pcm_hw_params_set_buffer_time_near(p->pcm, hw, &buffer, &dir2);
+	if (__snd_pcm_hw_params_set_buffer_time_near(p->pcm, hw, &buffer, &dir2) < 0) {
+		snd_pcm_close(p->pcm);
+		free(p);
+		return NULL;
+	}
 
 	if (snd_pcm_hw_params(p->pcm, hw) < 0) {
 		snd_pcm_close(p->pcm);
@@ -72,6 +81,7 @@ static wx_pcm *wx_pcm_open(const char *dev, int stream, unsigned int rate, int c
 	p->rate = actual;
 	p->channels = (unsigned int)channels;
 	p->frame_bytes = (unsigned int)channels * 2;
+	p->capture = stream;
 	return p;
 }
 
@@ -80,7 +90,11 @@ static void wx_pcm_close(wx_pcm *p) {
 		return;
 	}
 	if (p->pcm != NULL) {
-		snd_pcm_drain(p->pcm);
+		if (p->capture) {
+			snd_pcm_drop(p->pcm);
+		} else {
+			snd_pcm_drain(p->pcm);
+		}
 		snd_pcm_close(p->pcm);
 	}
 	free(p);
@@ -129,6 +143,7 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
 	"unsafe"
 
@@ -325,14 +340,16 @@ func (s *alsaSink) Close() {
 }
 
 // alsaCapture 麦克风采集。把硬件给的多声道数据混成单声道，再切成一帧帧交给上层。
+//
+// PCM 句柄（尤其 plug / pulse 插件）必须在同一个 OS 线程里打开和读写，跨线程读写会
+// 一直卡在 snd_pcm_readi 不返回。所以打开句柄和读循环都放在同一个 LockOSThread 的
+// goroutine 里。
 type alsaCapture struct {
-	device  string
 	backend string
 	ch      int
-	rate    int
-	pcm     *alsaPCM
 	log     func(string)
 
+	onFrame  chan func([]int16, float64)
 	stopOnce sync.Once
 	stop     chan struct{}
 	done     chan struct{}
@@ -343,70 +360,98 @@ func openALSACapture(device string, log func(string)) (*alsaCapture, error) {
 	if log == nil {
 		log = func(string) {}
 	}
-	pcm, err := openALSA(device, true, 16000, 1)
-	if err != nil {
-		return nil, err
-	}
-	log(fmt.Sprintf("麦克风已打开：%s %d 声道 %d Hz", device, pcm.ch, pcm.rate))
-	return &alsaCapture{
-		device:  device,
+	c := &alsaCapture{
 		backend: "alsa",
-		ch:      pcm.ch,
-		rate:    pcm.rate,
-		pcm:     pcm,
 		log:     log,
+		onFrame: make(chan func([]int16, float64), 1),
 		stop:    make(chan struct{}),
 		done:    make(chan struct{}),
-	}, nil
+	}
+	type openResult struct {
+		err error
+	}
+	resCh := make(chan openResult, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		defer close(c.done)
+
+		pcm, err := openALSA(device, true, 16000, 1)
+		if err != nil {
+			resCh <- openResult{err: err}
+			return
+		}
+		c.ch = pcm.ch
+		log(fmt.Sprintf("麦克风已打开：%s %d 声道 %d Hz", device, pcm.ch, pcm.rate))
+		resCh <- openResult{}
+
+		var onFrame func([]int16, float64)
+		select {
+		case onFrame = <-c.onFrame:
+		case <-c.stop:
+			pcm.close()
+			return
+		}
+		c.readLoop(pcm, onFrame)
+		pcm.close()
+	}()
+	if res := <-resCh; res.err != nil {
+		return nil, res.err
+	}
+	return c, nil
 }
 
-// start 起读取线程：硬件数据 → 混单声道 → 按 FrameSamples 切帧 → 处理 → 回调。
-func (c *alsaCapture) start(onFrame func([]int16, float64)) {
-	go func() {
-		defer close(c.done)
-		// 一次读 20ms 的量，多读一点减少系统调用
-		chunk := 320 * c.ch
-		buf := make([]int16, chunk)
-		frame := make([]int16, 0, core.FrameSamples)
-		for {
-			select {
-			case <-c.stop:
-				return
-			default:
-			}
+// readLoop 硬件数据 → 混单声道 → 按 FrameSamples 切帧 → 处理 → 回调。
+func (c *alsaCapture) readLoop(pcm *alsaPCM, onFrame func([]int16, float64)) {
+	// 一次读 20ms 的量，多读一点减少系统调用
+	chunk := 320 * pcm.ch
+	buf := make([]int16, chunk)
+	frame := make([]int16, 0, core.FrameSamples)
+	for {
+		select {
+		case <-c.stop:
+			return
+		default:
+		}
 
-			n, err := c.pcm.read(buf)
-			if err != nil {
-				c.log(fmt.Sprintf("采集出错：%v", err))
-				return
+		n, err := pcm.read(buf)
+		if err != nil {
+			c.log(fmt.Sprintf("采集出错：%v", err))
+			return
+		}
+		if n <= 0 {
+			continue
+		}
+		// 多声道混成单声道：直接取平均，够用且不会因为某一路坏掉整体没声
+		frames := n / pcm.ch
+		for i := 0; i < frames; i++ {
+			var sum int32
+			for k := 0; k < pcm.ch; k++ {
+				sum += int32(buf[i*pcm.ch+k])
 			}
-			if n <= 0 {
-				continue
-			}
-			// 多声道混成单声道：直接取平均，够用且不会因为某一路坏掉整体没声
-			frames := n / c.ch
-			for i := 0; i < frames; i++ {
-				var sum int32
-				for k := 0; k < c.ch; k++ {
-					sum += int32(buf[i*c.ch+k])
-				}
-				frame = append(frame, int16(sum/int32(c.ch)))
-				if len(frame) == core.FrameSamples {
-					out := make([]int16, core.FrameSamples)
-					copy(out, frame)
-					frame = frame[:0]
-					// 公共处理层：静默/打断判定要的是处理前的电平，所以由它一起返回
-					onFrame(out, processCaptureFrame(out))
-				}
+			frame = append(frame, int16(sum/int32(pcm.ch)))
+			if len(frame) == core.FrameSamples {
+				out := make([]int16, core.FrameSamples)
+				copy(out, frame)
+				frame = frame[:0]
+				// 公共处理层：静默/打断判定要的是处理前的电平，所以由它一起返回
+				onFrame(out, processCaptureFrame(out))
 			}
 		}
-	}()
+	}
+}
+
+// start 把回调交给已锁线程的读循环。
+func (c *alsaCapture) start(onFrame func([]int16, float64)) {
+	select {
+	case c.onFrame <- onFrame:
+	case <-c.stop:
+	}
 }
 
 func (c *alsaCapture) close() {
 	c.stopOnce.Do(func() { close(c.stop) })
 	<-c.done
-	c.pcm.close()
 }
 
 func (c *alsaCapture) Backend() string { return c.backend }
