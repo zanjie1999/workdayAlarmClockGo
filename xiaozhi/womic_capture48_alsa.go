@@ -7,39 +7,67 @@ import (
 	"sync"
 )
 
-// openWomicALSACapture48k 内置 ALSA 版本：直接按 48k 单声道打开采集设备。
+// openWomicALSACapture48k 内置 ALSA 版本：
+// 套 plug 按 48k 单声道打开（两边都是 48k 时 plug 直通不重采样，设备不支持 48k 才由 ALSA 转），
+// plug 也打不开就退回 16000Hz 直接采集。
 func openWomicALSACapture48k(device string, logf func(string)) (captureSource, error) {
 	if logf == nil {
 		logf = func(string) {}
 	}
-	pcm, err := openALSA(device, true, 48000, 1)
+	plugDev := womicPlugDevice(device)
+	pcm, err := openWomicALSAAtRate(plugDev, 48000)
+	if err == nil {
+		logf(fmt.Sprintf("麦克风已打开：%s %d 声道 %d Hz（plug）", plugDev, pcm.ch, pcm.rate))
+		return newWomicALSACapture(pcm, 48000, "alsa48k", logf), nil
+	}
+	logf("alsa plug 48k 打开失败，改用 16000Hz：" + err.Error())
+	dev16 := womicDeviceOrDefault(device)
+	pcm16, err16 := openWomicALSAAtRate(dev16, 16000)
+	if err16 != nil {
+		return nil, fmt.Errorf("alsa 48k 失败（%v），16000Hz 也失败（%v）", err, err16)
+	}
+	logf(fmt.Sprintf("麦克风已打开：%s %d 声道 %d Hz", dev16, pcm16.ch, pcm16.rate))
+	return newWomicALSACapture(pcm16, 16000, "alsa16k", logf), nil
+}
+
+// openWomicALSAAtRate 按指定采样率打开采集，并确认实际生效采样率就是请求值，避免拿别的采样率当目标采样率编码。
+func openWomicALSAAtRate(device string, rate int) (*alsaPCM, error) {
+	pcm, err := openALSA(device, true, rate, 1)
 	if err != nil {
 		return nil, err
 	}
-	if pcm.rate != 48000 {
+	if pcm.rate != rate {
 		actual := pcm.rate
 		pcm.close()
-		return nil, fmt.Errorf("采集设备不支持 48000Hz（实际 %dHz）", actual)
+		return nil, fmt.Errorf("采集设备不支持 %dHz（实际 %dHz）", rate, actual)
 	}
-	logf(fmt.Sprintf("麦克风已打开：%s %d 声道 %d Hz", device, pcm.ch, pcm.rate))
-	return &womicALSACapture48k{
-		pcm: pcm, log: logf, stop: make(chan struct{}), done: make(chan struct{}),
-	}, nil
+	return pcm, nil
 }
 
-type womicALSACapture48k struct {
+func newWomicALSACapture(pcm *alsaPCM, rate int, backend string, logf func(string)) *womicALSACapture {
+	return &womicALSACapture{
+		pcm: pcm, rate: rate, backend: backend, log: logf,
+		stop: make(chan struct{}), done: make(chan struct{}),
+	}
+}
+
+type womicALSACapture struct {
 	pcm      *alsaPCM
+	rate     int
+	backend  string
 	log      func(string)
 	stop     chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
 }
 
-func (c *womicALSACapture48k) start(onFrame func([]int16, float64)) {
+func (c *womicALSACapture) start(onFrame func([]int16, float64)) {
 	go func() {
 		defer close(c.done)
-		readBuf := make([]int16, womicFallbackSamples) // 20ms @48k
-		frame := make([]int16, 0, womicCapture48kFrame)
+		chunkSamples := c.rate * 20 / 1000
+		frameSamples := c.rate * 60 / 1000
+		readBuf := make([]int16, chunkSamples)
+		frame := make([]int16, 0, frameSamples)
 		for {
 			select {
 			case <-c.stop:
@@ -61,11 +89,11 @@ func (c *womicALSACapture48k) start(onFrame func([]int16, float64)) {
 					sum += int32(readBuf[i*c.pcm.ch+k])
 				}
 				frame = append(frame, int16(sum/int32(c.pcm.ch)))
-				if len(frame) == womicCapture48kFrame {
+				if len(frame) == frameSamples {
 					rawRMS := processCaptureFrame(frame)
-					for off := 0; off < len(frame); off += womicFallbackSamples {
-						chunk := make([]int16, womicFallbackSamples)
-						copy(chunk, frame[off:off+womicFallbackSamples])
+					for off := 0; off < len(frame); off += chunkSamples {
+						chunk := make([]int16, chunkSamples)
+						copy(chunk, frame[off:off+chunkSamples])
 						select {
 						case <-c.stop:
 							return
@@ -80,12 +108,14 @@ func (c *womicALSACapture48k) start(onFrame func([]int16, float64)) {
 	}()
 }
 
-func (c *womicALSACapture48k) close() {
+func (c *womicALSACapture) close() {
 	c.stopOnce.Do(func() { close(c.stop) })
 	<-c.done
 	c.pcm.close()
 }
 
-func (c *womicALSACapture48k) Backend() string { return "alsa48k" }
+func (c *womicALSACapture) Backend() string { return c.backend }
 
-func (c *womicALSACapture48k) Channels() int { return 1 }
+func (c *womicALSACapture) Rate() int { return c.rate }
+
+func (c *womicALSACapture) Channels() int { return 1 }

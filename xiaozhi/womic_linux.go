@@ -35,7 +35,8 @@ import (
 //     处理后 PCM 旁路一份（60ms 16k 帧，拆成 20ms 后按 16k Opus 编码）；
 //     小智开始采集前先让兜底采集让出麦克风，结束后再自动接回。
 //   - 小智没占麦时，兜底采集默认开 48kHz 单声道（arecord / tinycap / 内置 ALSA，自动增益同小智配置），
-//     直接按 48k Opus 编码；48k 打不开时退回 16k 采集。有四麦前端且开了语音唤醒时优先接四麦前端（16k）。
+//     直接按 48k Opus 编码；48k 打不开时先用 ALSA plug 转 48k，plug 也不行就退到 16k 采集按 16k Opus 发。
+//     有四麦前端且开了语音唤醒时优先接四麦前端（16k）。
 //   - 不重采样、不强制 Opus 带宽：16k 来源就 16k Opus，48k 来源就 48k Opus。
 //   - 发送节拍自适应：默认直通；观测到帧间空窗 >45ms（60ms 成帧 / 采集攒批）就按
 //     最大空窗动态攒预缓冲，再按 20ms 左右节拍平滑发送。
@@ -518,26 +519,15 @@ func (s *womicServer) heartbeatExpired(gen int) bool {
 // ---------------------------------------------------------------- 采集
 
 func (s *womicServer) tapFrame16k(pcm []int16) {
-	s.mu.Lock()
-	if !s.streaming || s.pcmQueue == nil {
-		s.mu.Unlock()
-		return
-	}
-	q := s.pcmQueue
-	s.mu.Unlock()
-	if len(pcm) < womicTapFrameSamples {
-		return
-	}
-	now := time.Now()
-	for off := 0; off+womicTapFrameSamples <= len(pcm); off += womicTapFrameSamples {
-		chunk := make([]int16, womicTapFrameSamples)
-		copy(chunk, pcm[off:off+womicTapFrameSamples])
-		s.enqueueFrame(q, womicFrame{samples: chunk, rate: womicTapRate}, now)
-	}
+	s.tapFrames(pcm, womicTapFrameSamples, womicTapRate)
 }
 
 // tapFrame48k 兜底 48k 采集线程每 20ms 调一次（960 样本，已过自动增益）。
 func (s *womicServer) tapFrame48k(pcm []int16) {
+	s.tapFrames(pcm, womicFallbackSamples, womicFallbackRate)
+}
+
+func (s *womicServer) tapFrames(pcm []int16, frameSamples, rate int) {
 	s.mu.Lock()
 	if !s.streaming || s.pcmQueue == nil {
 		s.mu.Unlock()
@@ -545,14 +535,14 @@ func (s *womicServer) tapFrame48k(pcm []int16) {
 	}
 	q := s.pcmQueue
 	s.mu.Unlock()
-	if len(pcm) < womicFallbackSamples {
+	if len(pcm) < frameSamples {
 		return
 	}
 	now := time.Now()
-	for off := 0; off+womicFallbackSamples <= len(pcm); off += womicFallbackSamples {
-		chunk := make([]int16, womicFallbackSamples)
-		copy(chunk, pcm[off:off+womicFallbackSamples])
-		s.enqueueFrame(q, womicFrame{samples: chunk, rate: womicFallbackRate}, now)
+	for off := 0; off+frameSamples <= len(pcm); off += frameSamples {
+		chunk := make([]int16, frameSamples)
+		copy(chunk, pcm[off:off+frameSamples])
+		s.enqueueFrame(q, womicFrame{samples: chunk, rate: rate}, now)
 	}
 }
 
@@ -675,13 +665,23 @@ func (s *womicServer) maintainFallback(now time.Time) {
 			s.log("接入四麦前端失败，改用系统录音：" + rerr.Error())
 		}
 	}
-	// 2) 普通兜底：优先 48k 单声道采集，直接按 48k Opus 发
+	// 2) 普通兜底：优先 48k 单声道采集（48k 打不开时内部会走 plug，再不行走 16k），按实际采样率 Opus 发送
 	if src48, err48 := openWomic48kCapture(womicCurrentInput(), func(msg string) { s.log(msg) }); err48 == nil {
 		s.fallback = src48
-		src48.start(func(pcm []int16, _ float64) {
-			s.tapFrame48k(pcm)
-		})
-		s.log(fmt.Sprintf("48k 兜底麦克风已就绪（%s）", src48.Backend()))
+		rate := womicFallbackRate
+		if rs, ok := src48.(interface{ Rate() int }); ok && rs.Rate() > 0 {
+			rate = rs.Rate()
+		}
+		if rate == womicTapRate {
+			src48.start(func(pcm []int16, _ float64) {
+				s.tapFrame16k(pcm)
+			})
+		} else {
+			src48.start(func(pcm []int16, _ float64) {
+				s.tapFrame48k(pcm)
+			})
+		}
+		s.log(fmt.Sprintf("%dk 兜底麦克风已就绪（%s）", rate/1000, src48.Backend()))
 		return
 	} else {
 		s.log("打开 48k 兜底麦克风失败，改用 16k 采集：" + err48.Error())
