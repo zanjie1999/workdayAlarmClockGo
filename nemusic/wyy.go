@@ -44,7 +44,7 @@ const (
 	// 收藏（加入我喜欢的音乐）接口
 	wyySongLikeApi = "https://music.163.com/weapi/song/like"
 	// 搜索接口，一次尽量多要，接口给多少收多少
-	wyySearchApi   = "http://music.163.com/api/search/get"
+	wyySearchApi   = "https://music.163.com/api/search/get"
 	wyySearchLimit = 100
 	// 私人FM走客户端的eapi链路，带PC客户端标识时一次返回3首
 	wyyFMApi           = "https://interface.music.163.com/eapi/v1/radio/get"
@@ -660,7 +660,7 @@ func neteaseNameRequest(nums []string) (map[string]string, error) {
 	// 只等 3 秒：这个名字用来刷列表，卡住会拖慢翻页
 	req.SetTimeout(3)
 	defer req.Close()
-	resp, err := req.Get("http://music.163.com/api/song/detail?ids="+url.QueryEscape("["+strings.Join(nums, ",")+"]"), httpme.Header{
+	resp, err := req.Get("https://music.163.com/api/song/detail?ids="+url.QueryEscape("["+strings.Join(nums, ",")+"]"), httpme.Header{
 		"Referer": "https://music.163.com/",
 		"Cookie":  conf.Cfg.Cookie,
 	})
@@ -715,7 +715,7 @@ type wyySongDetail struct {
 // trackIds 始终是全量；不要调大到 1000，整包 JSON 太大，弱设备解析吃不消
 func wyyPlayListIDs(id string) ([]string, []string, string, error) {
 	// 带个Cookie可以直接放私人雷达
-	resp, err := httpme.Httpme().GetStream("http://music.163.com/api/v6/playlist/detail?n=30&id="+id, httpme.Header{"Cookie": conf.Cfg.Cookie})
+	resp, err := httpme.Httpme().GetStream("https://music.163.com/api/v6/playlist/detail?n=30&id="+id, httpme.Header{"Cookie": conf.Cfg.Cookie})
 	if err != nil {
 		return nil, nil, "", err
 	}

@@ -514,7 +514,7 @@ func (kugouSource) MusicURL(id, quality string) (string, error) {
 		return "", fmt.Errorf("歌曲id为空")
 	}
 	// 这个老接口不需要签名，返回 url 或备用地址
-	target := "http://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=" + url.QueryEscape(hash)
+	target := "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=" + url.QueryEscape(hash)
 	var j kugouSongInfoResp
 	if err := kugouGetWith(target, "https://m.kugou.com/", &j); err != nil {
 		return "", err
