@@ -128,7 +128,7 @@ func (c *womicALSACapture) readLoop(pcm *alsaPCM, onFrame func([]int16, float64)
 			}
 			frame = append(frame, int16(sum/int32(pcm.ch)))
 			if len(frame) == frameSamples {
-				rawRMS := processCaptureFrame(frame)
+				rawRMS := processWoMicFrame(frame)
 				for off := 0; off < len(frame); off += chunkSamples {
 					chunk := make([]int16, chunkSamples)
 					copy(chunk, frame[off:off+chunkSamples])

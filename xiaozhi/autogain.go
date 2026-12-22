@@ -1,3 +1,5 @@
+//go:build linux && !app
+
 package xiaozhi
 
 import (
@@ -205,18 +207,44 @@ func beginCapture() {
 // 返回值是处理**前**的 RMS（int16 采样单位），会话的静默和打断判定用的就是它：
 // 那些阈值是按原始电平标定的（interruptMinRMS = 300），跟着增益走的话，
 // 底噪被一起抬高之后静默就再也判不出来。
-func processCaptureFrame(frame []int16) float64 {
+func frameRMS(frame []int16) float64 {
 	var sum float64
 	for _, v := range frame {
 		f := float64(v)
 		sum += f * f
 	}
-	rawRMS := 0.0
-	if len(frame) > 0 {
-		rawRMS = math.Sqrt(sum / float64(len(frame)))
+	if len(frame) == 0 {
+		return 0
 	}
+	return math.Sqrt(sum / float64(len(frame)))
+}
+
+func processCaptureFrame(frame []int16) float64 {
+	rawRMS := frameRMS(frame)
 	if captureAGCOn.Load() {
 		captureAGC.process(frame, rawRMS)
+	}
+	return rawRMS
+}
+
+var (
+	// womicAGC WO Mic 兜底采集独立的增益状态，不跟小智采集共用
+	womicAGC   autoGain
+	womicAGCOn atomic.Bool
+)
+
+// setWoMicAutoGain 同步 WoMic 自动增益开关，并重置增益状态。
+func setWoMicAutoGain(on bool) {
+	womicAGC.Reset()
+	womicAGCOn.Store(on)
+}
+
+// processWoMicFrame WO Mic 兜底采集的独立增益入口：只按「WoMic自动增益」开关生效，
+// 返回值是处理前的 RMS，与 processCaptureFrame 保持一致。
+func processWoMicFrame(frame []int16) float64 {
+	rawRMS := frameRMS(frame)
+	if womicAGCOn.Load() {
+		womicAGC.process(frame, rawRMS)
 	}
 	return rawRMS
 }

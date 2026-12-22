@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "61.2"
+	VERSION  = "61.5"
 	lasthhmm = ""
 )
 
@@ -384,7 +384,7 @@ func main() {
 	}
 	// WoMic麦克风：独立于小智开关，不开启小智也能单独作为电脑麦克风用
 	if !conf.IsApp && xiaozhi.Available() && conf.Cfg.Xiaozhi.WoMicEnabled {
-		if err := xiaozhi.StartWoMic(xiaozhi.WoMicOptions{Port: xiaozhi.WoMicDefaultPort}); err != nil {
+		if err := xiaozhi.StartWoMic(xiaozhi.WoMicOptions{Port: xiaozhi.WoMicDefaultPort, AutoGain: conf.Cfg.Xiaozhi.WoMicAutoGain}); err != nil {
 			log.Println("WoMic启动失败", err)
 		}
 	}

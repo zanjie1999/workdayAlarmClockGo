@@ -35,6 +35,8 @@ type XiaozhiSettings struct {
 	WakeEnabled bool `json:"wakeEnabled"`
 	// WoMicEnabled WO Mic 麦克风兼容服务（Linux 本机 8125 端口，官方电脑客户端可当麦克风用）
 	WoMicEnabled bool `json:"womicEnabled"`
+	// WoMicAutoGain WoMic 兜底采集的自动增益，独立于小智的自动增益
+	WoMicAutoGain bool `json:"womicAutoGain"`
 	// DisableWakeDuringPlayback 播放音乐时暂停四麦前端，暂停或停止后恢复
 	DisableWakeDuringPlayback bool `json:"disableWakeDuringPlayback"`
 	// TalkInterrupt 播报中检测到有人说话就打断，重新聆听
@@ -73,6 +75,7 @@ func DefaultXiaozhi() XiaozhiSettings {
 		AutoGain:                  true,
 		WakeEnabled:               false,
 		WoMicEnabled:              false,
+		WoMicAutoGain:             false,
 		DisableWakeDuringPlayback: false,
 		TalkInterrupt:             false,
 		SmartTrigger:              false,

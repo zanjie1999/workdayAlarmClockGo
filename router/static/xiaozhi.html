@@ -140,6 +140,12 @@
                     <span class="hint">请用WoMic官方电脑客户端，端口8125</span>
                 </div>
             </div>
+            <div class="ui-row">
+                <span class="ui-label">WoMic自动增益</span>
+                <div class="ui-ctl">
+                    <input type="checkbox" id="womicAutoGain">
+                </div>
+            </div>
             <div class="ui-row-stack">
                 <span class="ui-label">静默结束超时（秒）</span>
                 <div class="ui-ctl">
@@ -259,6 +265,7 @@ function load() {
         $('smartTrigger').checked = !!c.smartTrigger;
         $('autoGain').checked = !!c.autoGain;
         $('womicEnabled').checked = !!c.womicEnabled;
+        $('womicAutoGain').checked = !!c.womicAutoGain;
         var silenceSeconds = Math.round((Number(c.silenceTimeoutMs) || 8000) / 1000);
         $('silenceTimeoutSeconds').value = Math.max(2, Math.min(60, silenceSeconds));
         $('wsUrl').value = c.wsUrl || '';
@@ -285,6 +292,7 @@ function save() {
         + '&smartTrigger=' + ($('smartTrigger').checked ? 1 : 0)
         + '&autoGain=' + ($('autoGain').checked ? 1 : 0)
         + '&womicEnabled=' + ($('womicEnabled').checked ? 1 : 0)
+        + '&womicAutoGain=' + ($('womicAutoGain').checked ? 1 : 0)
         + '&silenceTimeoutMs=' + (silenceSeconds * 1000)
         + '&wsUrl=' + encodeURIComponent($('wsUrl').value)
         + '&deviceMac=' + encodeURIComponent($('deviceMac').value);

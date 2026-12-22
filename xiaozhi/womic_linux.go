@@ -34,7 +34,7 @@ import (
 //   - 小智会话采集（ALSA / arecord / tinycap / 四麦前端）在跑时，直接从它交给上行的同一份
 //     处理后 PCM 旁路一份（60ms 16k 帧，拆成 20ms 后按 16k Opus 编码）；
 //     小智开始采集前先让兜底采集让出麦克风，结束后再自动接回。
-//   - 小智没占麦时，兜底采集默认开 48kHz 单声道（arecord / tinycap / 内置 ALSA，自动增益同小智配置），
+//   - 小智没占麦时，兜底采集默认开 48kHz 单声道（arecord / tinycap / 内置 ALSA，自动增益按「WoMic自动增益」开关），
 //     直接按 48k Opus 编码；48k 打不开时先用 ALSA plug 转 48k，plug 也不行就退到 16k 采集按 16k Opus 发。
 //     有四麦前端且开了语音唤醒时优先接四麦前端（16k）。
 //   - 不重采样、不强制 Opus 带宽：16k 来源就 16k Opus，48k 来源就 48k Opus。
@@ -114,6 +114,7 @@ type womicServer struct {
 	streamStop    chan struct{}
 	heartbeatAt   time.Time
 	udpConn       *net.UDPConn
+	writeMu       sync.Mutex // 控制回复与 USB 模式音频帧共用 TCP 连接，写操作互斥
 	pcmQueue      chan womicFrame
 
 	// ---- 到达节奏统计（arrivalMu 保护） ----
@@ -169,6 +170,7 @@ func StartWoMic(opts WoMicOptions) error {
 	if device != "" {
 		womicConfigureInput(device)
 	}
+	setWoMicAutoGain(opts.AutoGain)
 	if cur := womicActive.Load(); cur != nil {
 		if cur.port == port {
 			return nil
@@ -369,8 +371,9 @@ func (s *womicServer) handleCommand(conn net.Conn, cmd byte, payload []byte) {
 		s.reply(conn, 0x66, []byte{0x00})
 
 	case 0x67:
-		started := s.startStreaming()
+		// USB 模式音频和 0x67 回复共用 TCP 连接，先回包再启动发送，避免音频帧抢在回复前面
 		s.reply(conn, 0x67, []byte{0x00})
+		started := s.startStreaming()
 		if started {
 			s.log("开始采集并发送音频")
 			go playWomicChime(func(msg string) { womicLogf("%s", msg) })
@@ -394,7 +397,10 @@ func (s *womicServer) reply(conn net.Conn, cmd byte, payload []byte) {
 	frame[0] = cmd
 	binary.BigEndian.PutUint32(frame[1:5], uint32(len(payload)))
 	copy(frame[5:], payload)
-	if _, err := conn.Write(frame); err != nil && !s.stopRequested() {
+	s.writeMu.Lock()
+	_, err := conn.Write(frame)
+	s.writeMu.Unlock()
+	if err != nil && !s.stopRequested() {
 		s.log(fmt.Sprintf("回复指令 0x%02x 失败：%v", cmd, err))
 	}
 }
@@ -424,6 +430,7 @@ func (s *womicServer) startStreaming() bool {
 		ip     net.IP
 		port   int
 		udp    *net.UDPConn
+		conn   net.Conn
 	)
 	if !s.running {
 		s.mu.Unlock()
@@ -431,15 +438,22 @@ func (s *womicServer) startStreaming() bool {
 	}
 	ip = s.clientIP
 	port = s.clientUDPPort
-	if ip == nil || port <= 0 {
+	conn = s.client
+	if conn == nil {
 		s.mu.Unlock()
-		s.log("客户端还没上报 UDP 端口")
 		return false
 	}
-	udp = s.ensureUDPLocked()
-	if udp == nil {
-		s.mu.Unlock()
-		return false
+	// 0x66 上报端口为 0 是 USB 模式：音频直接走 TCP 控制连接，不需要 UDP socket
+	if port > 0 {
+		if ip == nil {
+			s.mu.Unlock()
+			return false
+		}
+		udp = s.ensureUDPLocked()
+		if udp == nil {
+			s.mu.Unlock()
+			return false
+		}
 	}
 	if s.streamStop != nil {
 		close(s.streamStop)
@@ -456,7 +470,7 @@ func (s *womicServer) startStreaming() bool {
 	s.heartbeatAt = time.Now().Add(womicHeartbeat)
 	s.mu.Unlock()
 
-	go s.senderLoop(gen, stopCh, q, udp, ip, port)
+	go s.senderLoop(gen, stopCh, q, udp, conn, ip, port)
 	return true
 }
 
@@ -780,7 +794,7 @@ func (e *womicOpusEncoder) encode(pcm []int16) ([]byte, bool) {
 	return out[:n], true
 }
 
-func (s *womicServer) senderLoop(gen int, stopCh <-chan struct{}, queue <-chan womicFrame, udp *net.UDPConn, ip net.IP, port int) {
+func (s *womicServer) senderLoop(gen int, stopCh <-chan struct{}, queue <-chan womicFrame, udp *net.UDPConn, conn net.Conn, ip net.IP, port int) {
 	// 16k 帧用 16k 编码器、48k 帧用 48k 编码器；不重采样、不强制带宽，交给 Opus 按输入采样率自动选
 	enc16, err := newWomicEncoder(womicTapRate, womicTapBitrate, womicTapFrameSamples)
 	if err != nil {
@@ -812,12 +826,12 @@ func (s *womicServer) senderLoop(gen int, stopCh <-chan struct{}, queue <-chan w
 		if !ok {
 			return
 		}
-		if s.sendAudioPacket(gen, udp, ip, port, opus, seq, tsMs) {
+		if s.sendAudioPacket(gen, udp, conn, ip, port, opus, seq, tsMs) {
 			seq = (seq + 1) & 0xFFFF
 			tsMs += womicFrameMs
 		} else if !sendWarned && s.isStreamingGen(gen) {
 			sendWarned = true
-			s.log("UDP 音频发送失败，请检查网络")
+			s.log("音频发送失败，请检查网络")
 		}
 	}
 	stopped := func() bool {
@@ -946,7 +960,7 @@ func (s *womicServer) senderLoop(gen int, stopCh <-chan struct{}, queue <-chan w
 	}
 }
 
-func (s *womicServer) sendAudioPacket(gen int, udp *net.UDPConn, ip net.IP, port int, opus []byte, seq, tsMs int) bool {
+func (s *womicServer) sendAudioPacket(gen int, udp *net.UDPConn, conn net.Conn, ip net.IP, port int, opus []byte, seq, tsMs int) bool {
 	if !s.isStreamingGen(gen) {
 		return false
 	}
@@ -959,6 +973,19 @@ func (s *womicServer) sendAudioPacket(gen int, udp *net.UDPConn, ip net.IP, port
 	binary.BigEndian.PutUint32(pkt[6:10], uint32(tsMs))
 	pkt[10] = 0x05
 	copy(pkt[11:], opus)
+	if port == 0 {
+		// USB 模式：音频帧直接写进同一条 TCP 控制连接
+		if conn == nil {
+			return false
+		}
+		s.writeMu.Lock()
+		_, err := conn.Write(pkt)
+		s.writeMu.Unlock()
+		return err == nil
+	}
+	if udp == nil {
+		return false
+	}
 	_, err := udp.WriteToUDP(pkt, &net.UDPAddr{IP: ip, Port: port})
 	return err == nil
 }

@@ -23,7 +23,7 @@ import (
 // 跟随播放器选择：tinyplay 配 tinycap，其余用 arecord，参数 -r 48000。
 // arecord 统一套 ALSA plug：前后都是 48k 时 plug 直通不重采样，设备不支持 48k 才由 ALSA 转；
 // plug 也打不开时退回 16000Hz，直接按 16k 发给电脑。
-// 每 60ms 过一遍 processCaptureFrame（自动增益同小智配置），再拆成 3 个 20ms 帧交给 WO Mic。
+// 每 60ms 过一遍 processWoMicFrame（自动增益按「WoMic自动增益」开关），再拆成 3 个 20ms 帧交给 WO Mic。
 
 // womicPlugDevice 给采集设备套一层 ALSA plug：前后参数一致时直通，设备不支持目标采样率时才重采样。
 func womicPlugDevice(device string) string {
@@ -207,7 +207,7 @@ func (c *womicExecCapture) start(onFrame func([]int16, float64)) {
 			for i := range frame {
 				frame[i] = int16(binary.LittleEndian.Uint16(buf[i*2:]))
 			}
-			rawRMS := processCaptureFrame(frame)
+			rawRMS := processWoMicFrame(frame)
 			for off := 0; off < len(frame); off += chunkSamples {
 				chunk := make([]int16, chunkSamples)
 				copy(chunk, frame[off:off+chunkSamples])

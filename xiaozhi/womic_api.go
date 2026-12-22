@@ -9,4 +9,6 @@ type WoMicOptions struct {
 	Port int
 	// InputDevice 兜底采集用的 ALSA / arecord 设备名，空用 default
 	InputDevice string
+	// AutoGain 兜底采集的自动增益，独立于小智的自动增益
+	AutoGain bool
 }
