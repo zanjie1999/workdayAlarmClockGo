@@ -100,7 +100,10 @@ func isCityCode(code string) bool {
 
 func GetWeatherApi(code string) (map[string]string, map[string]string, string, string, error) {
 	if code != "" {
-		resp, err := httpme.Get("http://d1.weather.com.cn/weather_index/"+code+".html", httpme.Header{"Referer": "http://www.weather.com.cn/html/weather/" + code + ".html"})
+		resp, err := httpme.Get("http://d1.weather.com.cn/weather_index/"+code+".html", httpme.Header{
+			"Referer":    "http://www.weather.com.cn/html/weather/" + code + ".html",
+			"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+		})
 		if err != nil {
 			log.Println("GetWeather 请求出错", err)
 			return nil, nil, "", "", err
