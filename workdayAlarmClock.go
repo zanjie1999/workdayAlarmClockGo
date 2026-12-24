@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "61.5"
+	VERSION  = "62.0"
 	lasthhmm = ""
 )
 

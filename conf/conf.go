@@ -34,6 +34,8 @@ type EQSettings struct {
 	Bands   []EQBand `json:"bands"`
 	// Preamp 预增益 dB，用来补偿增强后的削波
 	Preamp float64 `json:"preamp"`
+	// Loudness 响度均衡，接在 EQ 最后面，把处理后的响度拉回目标值
+	Loudness bool `json:"loudness"`
 	// VirtualBass 虚拟低音强度 0~100，0 表示关闭(整条链路跳过)
 	VirtualBass float64 `json:"virtualBass"`
 	// VirtualBassFreq 参与虚拟低音的低频上限 Hz
@@ -61,6 +63,7 @@ func DefaultEQ() EQSettings {
 	return EQSettings{
 		Enabled:         false,
 		Preamp:          0,
+		Loudness:        false,
 		VirtualBass:     0,
 		VirtualBassFreq: VBassDefaultFreq,
 		Bands: []EQBand{
@@ -79,6 +82,7 @@ func NormalizeEQ(eq EQSettings) EQSettings {
 	out := EQSettings{
 		Enabled:         eq.Enabled,
 		Preamp:          eq.Preamp,
+		Loudness:        eq.Loudness,
 		VirtualBass:     clampF(eq.VirtualBass, 0, 100),
 		VirtualBassFreq: eq.VirtualBassFreq,
 		Bands:           def.Bands,

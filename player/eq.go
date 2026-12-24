@@ -14,6 +14,9 @@ package player
  *  5. 虚拟低音用带限谐波激励(missing fundamental)：低频按包络归一化后
  *     用切比雪夫多项式精确生成 2f/3f/4f，再按压缩后的电平混回去。
  *     不需要 FFT 也不需要过采样，单声道 5 个 biquad，开销约等于多挂 2~3 个 EQ 段。
+ *  6. 响度均衡接在 EQ 各频段之后：K 加权测 400ms 滑动窗口的听感响度，
+ *     再慢速把增益拉到 -14 LUFS，让不同歌曲/不同 EQ 设置下的响度接近一致。
+ *     增益变化时逐采样插值，并经过常驻软限幅兜底，避免抬响度后削波。
  *
  * 采样率必须在打开音频流时告诉 EQ：SetSampleRate。
  * 不同采样率的歌曲切换时会自动重算系数。
@@ -302,6 +305,112 @@ func softLimit(v float64) float64 {
 	return v
 }
 
+// 响度均衡参数：目标 -14 LUFS(听感偏响)，增益 ±12dB，400ms 滑动窗口。
+// K 加权用 ITU-R BS.1770 / EBU R128 的 pre-filter：38Hz 高通 + 1.7kHz 处 +4dB 高频 shelf，
+// 贴近人耳对低频不敏感、对中高频敏感的听感，比直接算 RMS 更准。
+const (
+	loudTargetLUFS = -14.0
+	loudRefOffset  = -0.691 // 0 LUFS 对应 K 加权后 -0.691 dBFS
+	loudGateLUFS   = -70.0  // 绝对门限，静音段不更新增益，避免把底噪放大
+	loudMinGainDb  = -12.0
+	loudMaxGainDb  = 12.0
+	loudBlockSec   = 0.1 // 每 100ms 统计一次
+	loudBlocks     = 4   // 400ms 滑动窗口
+	loudRiseStep   = 0.2 // 每 100ms 最多抬 2dB/s
+	loudFallStep   = 0.4 // 每 100ms 最多压 4dB/s
+)
+
+// loudnessEQ 响度均衡的系数快照，状态在 loudnessState 里由音频线程独占。
+type loudnessEQ struct {
+	shelfL, shelfR biquad
+	hpL, hpR       biquad
+	blockFrames    int
+}
+
+func (l *loudnessEQ) setCoeffs(sampleRate float64) {
+	shelf := EQBand{Type: "highshelf", Freq: 1681.97, Gain: 4.0, Q: 0.7071}
+	hp := EQBand{Type: "highpass", Freq: 38.135, Q: 0.5003}
+	l.shelfL.setCoeffs(shelf, sampleRate)
+	l.shelfR.setCoeffs(shelf, sampleRate)
+	l.hpL.setCoeffs(hp, sampleRate)
+	l.hpR.setCoeffs(hp, sampleRate)
+	l.blockFrames = int(math.Round(loudBlockSec * sampleRate))
+	if l.blockFrames < 1 {
+		l.blockFrames = 1
+	}
+}
+
+// loudnessState 响度均衡的延迟线与统计状态，只由音频线程访问。
+type loudnessState struct {
+	shelfL, shelfR, hpL, hpR biquadState
+	blockSum                 float64
+	blockFrames              int
+	ring                     [loudBlocks]float64 // 每个 100ms 块的均方
+	ringIdx, filled          int
+	gainDb                   float64 // 平滑后的目标增益 dB
+	gain                     float64 // 当前逐采样插值中的线性增益
+	step                     float64 // 每帧的线性增益增量
+}
+
+// process 累加 K 加权能量并施加当前平滑增益。
+func (l *loudnessEQ) process(s *loudnessState, lch, rch float64) (float64, float64) {
+	yl := l.hpL.process(&s.hpL, l.shelfL.process(&s.shelfL, lch, 0), 0)
+	yr := l.hpR.process(&s.hpR, l.shelfR.process(&s.shelfR, rch, 1), 1)
+	s.blockSum += yl*yl + yr*yr
+	s.blockFrames++
+	g := s.gain
+	s.gain += s.step
+	return lch * g, rch * g
+}
+
+// updateGain 一个 100ms 块结束时重算目标增益，并为下一块生成逐采样线性插值。
+func (l *loudnessEQ) updateGain(s *loudnessState) {
+	if s.blockFrames == 0 {
+		return
+	}
+	s.ring[s.ringIdx] = s.blockSum / float64(s.blockFrames)
+	s.ringIdx = (s.ringIdx + 1) % loudBlocks
+	if s.filled < loudBlocks {
+		s.filled++
+	}
+	s.blockSum = 0
+	s.blockFrames = 0
+
+	var sum float64
+	for i := 0; i < s.filled; i++ {
+		sum += s.ring[i]
+	}
+	// 以满幅 S16(32768) 为 0 dBFS，换算成 LUFS
+	m := sum / (float64(s.filled) * 32768.0 * 32768.0)
+	if m <= 1e-12 {
+		return
+	}
+	lufs := loudRefOffset + 10*math.Log10(m)
+	if lufs < loudGateLUFS {
+		return
+	}
+
+	want := loudTargetLUFS - lufs
+	if want < loudMinGainDb {
+		want = loudMinGainDb
+	} else if want > loudMaxGainDb {
+		want = loudMaxGainDb
+	}
+	step := loudFallStep
+	if want > s.gainDb {
+		step = loudRiseStep
+	}
+	if diff := want - s.gainDb; diff > step {
+		s.gainDb += step
+	} else if diff < -step {
+		s.gainDb -= step
+	} else {
+		s.gainDb = want
+	}
+	// 从当前实际增益平滑过渡到新增益，避免块边界出现音量台阶
+	s.step = (math.Pow(10, s.gainDb/20) - s.gain) / float64(l.blockFrames)
+}
+
 // eqFilter 一条挂进链路的频段：系数 + 它对应的频段下标。
 // 记下标是为了让延迟线按频段固定存放，中间某个频段从 0dB 变成非 0dB 时
 // 不会把后面频段的状态错位。
@@ -317,6 +426,7 @@ type eqParams struct {
 	preamp     float64
 	filters    []eqFilter
 	bass       *virtualBass
+	loud       *loudnessEQ
 	bandCount  int
 	// gen 每次重建自增，Process 用它判断状态数组要不要跟着换长度
 	gen uint64
@@ -337,6 +447,7 @@ type EQ struct {
 	// 参数热更新时只换系数，延迟线原样保留，才不会咔哒。
 	state     []biquadState
 	bassState virtualBassState
+	loudState loudnessState
 	curGen    uint64
 	nextGen uint64 // 仅 e.mu 保护
 }
@@ -349,7 +460,7 @@ var (
 // GetEQ 返回全局 EQ 实例。
 func GetEQ() *EQ {
 	eqOnce.Do(func() {
-		eqInst = &EQ{rate: 48000}
+		eqInst = &EQ{rate: 48000, loudState: loudnessState{gain: 1}}
 		eqInst.params.Store(&eqParams{enabled: false, sampleRate: 48000})
 	})
 	return eqInst
@@ -444,8 +555,14 @@ func (e *EQ) rebuildLocked() {
 		}
 		bass.setCoeffs(freq, e.rate)
 	}
-	// 全部频段都是 0dB、预增益 0dB、又没开虚拟低音：整条链路等价于直通
-	if len(filters) == 0 && preamp == 1 && bass == nil {
+	// 响度均衡：接在三段 EQ 和虚拟低音之后，按处理后的实际响度拉回目标值
+	var loud *loudnessEQ
+	if e.cur.Loudness {
+		loud = &loudnessEQ{}
+		loud.setCoeffs(e.rate)
+	}
+	// 全部频段都是 0dB、预增益 0dB、又没开虚拟低音和响度均衡：整条链路等价于直通
+	if len(filters) == 0 && preamp == 1 && bass == nil && loud == nil {
 		e.storeDisabled()
 		return
 	}
@@ -456,6 +573,7 @@ func (e *EQ) rebuildLocked() {
 		preamp:     preamp,
 		filters:    filters,
 		bass:       bass,
+		loud:       loud,
 		bandCount:  len(e.cur.Bands),
 		gen:        e.nextGen,
 	})
@@ -515,9 +633,11 @@ func (e *EQ) Process(buf []byte) {
 
 	preamp := p.preamp
 	bass := p.bass
+	loud := p.loud
 	filters := p.filters
 	state := e.state
 	bassState := &e.bassState
+	loudState := &e.loudState
 	frames := n / 4
 
 	for i := 0; i < n; i += 4 {
@@ -535,7 +655,14 @@ func (e *EQ) Process(buf []byte) {
 			l = f.coeffs.process(&state[f.band], l, 0)
 			r = f.coeffs.process(&state[f.band], r, 1)
 		}
-		if bass != nil {
+		if loud != nil {
+			l, r = loud.process(loudState, l, r)
+			if loudState.blockFrames >= loud.blockFrames {
+				loud.updateGain(loudState)
+			}
+		}
+		// 虚拟低音叠了谐波，或响度均衡抬了增益，末尾都用软限幅兜底防削波
+		if bass != nil || loud != nil {
 			l = softLimit(l)
 			r = softLimit(r)
 		}
@@ -580,6 +707,7 @@ func ResetEQState() {
 	defer e.mu.Unlock()
 	clear(e.state)
 	e.bassState = virtualBassState{}
+	e.loudState = loudnessState{gain: 1}
 }
 
 // EQActive 是否有任何处理需要做。

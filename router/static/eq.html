@@ -129,6 +129,12 @@
                 <input type="range" id="preamp" min="-12" max="0" step="0.5" value="0" oninput="show(); apply()" onchange="show(); apply()">
                 <span class="val" id="preampVal">0.0 dB</span>
             </div>
+            <div class="ui-row">
+                <span class="ui-label">响度均衡</span>
+                <div class="ui-ctl">
+                    <input type="checkbox" id="loudness" onchange="apply()">
+                </div>
+            </div>
         </div>
 
         <div class="card">
@@ -216,7 +222,8 @@ function apply() {
 }
 
 function send() {
-    var q = 'enabled=' + ($('enabled').checked ? 1 : 0);
+    var q = 'enabled=' + ($('enabled').checked ? 1 : 0)
+          + '&loudness=' + ($('loudness').checked ? 1 : 0);
     var i;
     for (i = 0; i < ALL_IDS.length; i++) {
         q += '&' + ALL_IDS[i] + '=' + $(ALL_IDS[i]).value;
@@ -245,6 +252,7 @@ function load() {
             if (b.freq) $(id + 'Freq').value = b.freq;
         }
         $('preamp').value = eq.preamp || 0;
+        $('loudness').checked = !!eq.loudness;
         $('vbass').value = eq.virtualBass || 0;
         $('vbassFreq').value = eq.virtualBassFreq || 100;
         show();
@@ -259,6 +267,7 @@ function reset() {
     $('bassFreq').value = 120;
     $('midFreq').value = 1000;
     $('trebleFreq').value = 8000;
+    $('loudness').checked = false;
     $('vbass').value = 0;
     $('vbassFreq').value = 100;
     show();
