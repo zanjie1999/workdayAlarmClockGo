@@ -14,8 +14,8 @@ package player
  *  5. 虚拟低音用带限谐波激励(missing fundamental)：低频按包络归一化后
  *     用切比雪夫多项式精确生成 2f/3f/4f，再按压缩后的电平混回去。
  *     不需要 FFT 也不需要过采样，单声道 5 个 biquad，开销约等于多挂 2~3 个 EQ 段。
- *  6. 响度均衡接在 EQ 各频段之后：K 加权测 400ms 滑动窗口的听感响度，
- *     再慢速把增益拉到 -14 LUFS，让不同歌曲/不同 EQ 设置下的响度接近一致。
+ *  6. 响度均衡接在 EQ 各频段之后：K 加权测 200ms 滑动窗口的听感响度，
+ *     再平滑把增益拉到 -9 LUFS，让不同歌曲/不同 EQ 设置下的响度接近一致。
  *     增益变化时逐采样插值，并经过常驻软限幅兜底，避免抬响度后削波。
  *
  * 采样率必须在打开音频流时告诉 EQ：SetSampleRate。
@@ -305,19 +305,19 @@ func softLimit(v float64) float64 {
 	return v
 }
 
-// 响度均衡参数：目标 -14 LUFS(听感偏响)，增益 ±12dB，400ms 滑动窗口。
+// 响度均衡参数：目标 -9 LUFS(听感偏响)，增益 ±12dB，200ms 滑动窗口。
 // K 加权用 ITU-R BS.1770 / EBU R128 的 pre-filter：38Hz 高通 + 1.7kHz 处 +4dB 高频 shelf，
 // 贴近人耳对低频不敏感、对中高频敏感的听感，比直接算 RMS 更准。
 const (
-	loudTargetLUFS = -14.0
+	loudTargetLUFS = -9.0
 	loudRefOffset  = -0.691 // 0 LUFS 对应 K 加权后 -0.691 dBFS
 	loudGateLUFS   = -70.0  // 绝对门限，静音段不更新增益，避免把底噪放大
 	loudMinGainDb  = -12.0
 	loudMaxGainDb  = 12.0
 	loudBlockSec   = 0.1 // 每 100ms 统计一次
-	loudBlocks     = 4   // 400ms 滑动窗口
-	loudRiseStep   = 0.2 // 每 100ms 最多抬 2dB/s
-	loudFallStep   = 0.4 // 每 100ms 最多压 4dB/s
+	loudBlocks     = 2   // 200ms 滑动窗口
+	loudRiseStep   = 0.3 // 每 100ms 最多抬 3dB/s
+	loudFallStep   = 1.5 // 每 100ms 最多压 15dB/s（陡降）
 )
 
 // loudnessEQ 响度均衡的系数快照，状态在 loudnessState 里由音频线程独占。
