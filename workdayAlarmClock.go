@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "62.0"
+	VERSION  = "62.1"
 	lasthhmm = ""
 )
 
@@ -136,9 +136,21 @@ func shellInput() {
 		} else {
 			switch cmd {
 			case "pause0":
-				player.IsPaused = false
+				// Android 端本机恢复播放后上报；全屋同步主机要广播下去
+				if player.IsPaused {
+					player.IsPaused = false
+					if conf.Cfg.BroadcastMode {
+						app.Send("RESUME")
+					}
+				}
 			case "pause1":
-				player.IsPaused = true
+				// Android 端本机暂停播放后上报；全屋同步主机要广播下去
+				if !player.IsPaused {
+					player.IsPaused = true
+					if conf.Cfg.BroadcastMode {
+						app.Send("PAUSE")
+					}
+				}
 			case "next":
 				// 防抖收集连按的next：按一下来一条，停手超过窗口期才一次跳到位
 				n := 1

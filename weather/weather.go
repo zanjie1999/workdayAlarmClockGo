@@ -300,6 +300,13 @@ func leadingNumber(s string) (float64, bool) {
 	return f, err == nil
 }
 
+// 气象预警类型（中国气象局预警信号 + 国家预警发布中心常见类型），用来切掉标题里的区域名
+var alarmTypeKeywords = []string{
+	"雷雨大风", "森林火险", "道路结冰", "中小河流洪水", "地质灾害", "城市内涝", "电线积冰",
+	"台风", "暴雨", "暴雪", "寒潮", "大风", "沙尘暴", "高温", "干旱", "雷电", "冰雹",
+	"霜冻", "大雾", "霾", "寒冷", "灰霾", "低温", "冰冻", "山洪", "强降温",
+}
+
 func shortAlarm(s string) string {
 	// 【咩咩区雷雨大风黄色预警信号】受北方向移近的雷雨云团影响，预计未来2-3小时我区有雷雨，并伴有6到8级阵风和短时强降水，咩咩区气象台于1月30日23时15分发布雷雨大风黄色预警信号，请注意防御局地雷击、短时大风、短时强降水及其导致的次生灾害。（预警信息来源：国家预警信息发布中心）
 	// 【咩咩区森林火险黄色预警信号升级为橙色】近期天气干燥，森林火险气象等级高，森林火灾易发生，咩咩区气象台于1月2日12时34分将森林火险黄色预警信号升级为森林火险橙色预警信号，请注意森林防火和用火用电安全。（预警信息来源：国家预警信息发布中心）
@@ -312,27 +319,26 @@ func shortAlarm(s string) string {
 	if a == -1 || b == -1 || b < a+len("【") {
 		return s
 	}
-	title := s[a : b+len("】")]
+	// 区域名（xx区/xx市/xx县/xx旗/xx盟…）后面紧跟预警类型，从预警类型开始截
+	inner := s[a+len("【") : b]
+	best := -1
+	for _, kw := range alarmTypeKeywords {
+		if i := strings.Index(inner, kw); i > 0 && (best == -1 || i < best) {
+			best = i
+		}
+	}
+	if best > 0 {
+		inner = inner[best:]
+	}
+	title := "【" + inner + "】"
 
 	// 标题之后的内容，兼容有没有“预计”、正文里带不带日期等写法
 	rest := s[b+len("】"):]
 
-	// 发布时间：定位到“气象台（于）”，再往后找“日”，避免误取正文开头的“19日受……”
-	// 结束位置统一取“分”，兼容“分发布 / 分将……升级为 / 分继续发布”等格式
-	timePart := ""
+	// 发布单位：定位到“气象台（于）”
 	stationIdx := strings.Index(rest, "气象台于")
 	if stationIdx == -1 {
 		stationIdx = strings.Index(rest, "气象台")
-	}
-	if stationIdx != -1 {
-		afterStation := rest[stationIdx:]
-		if d := strings.Index(afterStation, "日"); d != -1 {
-			afterDay := afterStation[d+len("日"):]
-			if m := strings.Index(afterDay, "分"); m != -1 {
-				timePart = afterDay[:m]
-				timePart = strings.ReplaceAll(timePart, "时", ":")
-			}
-		}
 	}
 
 	// 描述：标题之后到发布单位之前；有“预计”时从“预计”开始，去掉前面的铺垫
@@ -350,5 +356,5 @@ func shortAlarm(s string) string {
 		desc = desc[p:]
 	}
 
-	return timePart + title + desc
+	return title + desc
 }
