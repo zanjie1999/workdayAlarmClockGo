@@ -11,11 +11,19 @@ import (
 	"fmt"
 	"log"
 	"net"
+	urlpkg "net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 	"workdayAlarmClock/conf"
 
 	"golang.org/x/net/ipv4"
 )
+
+// 开播指令留的提前量，让设备能提前在暂停态调度到点开播（LOAD 等 2 秒后再发 1 秒后的时间，总等待仍是 3 秒）
+const syncStartLead = time.Second
 
 var broadcastAddr *net.UDPAddr
 var WolBroadcastAddr *net.UDPAddr
@@ -76,14 +84,45 @@ func SendEQ(eq conf.EQSettings) {
 // 播放url
 func PlayUrl(url string) {
 	if conf.Cfg.BroadcastMode {
+		// 缓存文件改走主控的 /music/，本机和从机都用同一个 http 地址：
+		// 同一串走本机管道和广播，Android 那边靠 cmdLastMsg 才能把本机收到的广播去重
+		if u := cacheHTTPURL(url); u != "" {
+			url = u
+		}
 		Send("LOAD " + url)
-		time.Sleep(time.Second * 3)
-		Send("RESUME")
-		time.Sleep(time.Second)
-		Send("SEEK")
+		time.Sleep(time.Second * 2)
+		// 带绝对时间的开播指令：T 时刻 0 偏移的设备应位于曲目 0ms，
+		// 各设备按 现在时间 - T + 自己的偏移 算该从哪播（晚了/没准备好就追进度）
+		Send("PLAYAT " + strconv.FormatInt(time.Now().Add(syncStartLead).UnixMilli(), 10))
 	} else {
 		Send("PLAY " + url)
 	}
+}
+
+// cacheHTTPURL 本地缓存文件转成主控的 http 地址（/music 挂在 SavePath 根目录），不是缓存目录里的文件返回空
+func cacheHTTPURL(url string) string {
+	if conf.Cfg.SavePath == "" {
+		return ""
+	}
+	if strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://") {
+		return ""
+	}
+	if st, err := os.Stat(url); err != nil || st.IsDir() {
+		return ""
+	}
+	rel, err := filepath.Rel(filepath.Clean(conf.Cfg.SavePath), filepath.Clean(url))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	ip, err := GetLocalIP()
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	for i, p := range parts {
+		parts[i] = urlpkg.PathEscape(p)
+	}
+	return "http://" + ip + conf.Port + "/music/" + strings.Join(parts, "/")
 }
 
 // 发送广播
