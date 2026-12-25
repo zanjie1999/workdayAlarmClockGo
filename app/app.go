@@ -23,7 +23,7 @@ import (
 )
 
 // 开播指令留的提前量，让设备能提前在暂停态调度到点开播（LOAD 等 2 秒后再发 1 秒后的时间，总等待仍是 3 秒）
-const syncStartLead = time.Second
+const syncStartLead = time.Second * 2
 
 var broadcastAddr *net.UDPAddr
 var WolBroadcastAddr *net.UDPAddr

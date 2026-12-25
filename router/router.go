@@ -538,7 +538,7 @@ func Init(urlPrefix string) *gin.Engine {
 
 	// 尝试对齐：广播 1 秒后的开播时间点，各设备按 sync 偏移算位置追进度
 	root.GET("/playat", func(c *gin.Context) {
-		app.Send("PLAYAT " + strconv.FormatInt(time.Now().Add(time.Second).UnixMilli(), 10))
+		app.Send("PLAYAT " + strconv.FormatInt(time.Now().Add(time.Second*2).UnixMilli(), 10))
 		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte("ok"+js2home))
 	})
 

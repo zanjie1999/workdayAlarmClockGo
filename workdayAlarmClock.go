@@ -338,8 +338,6 @@ func main() {
 				VERSION = os.Args[2]
 			}
 			httpme.SetDns("223.6.6.6:53")
-			// 全屋同步补偿ms
-			app.SendLocal("DSEEK " + conf.Cfg.DefSeek)
 		} else if os.Args[1] == "lvgl" {
 			// LVGL 外壳拉起：本地播放 + 往 stdout 上报进度/音量
 			// 播放器名顺延到 argv[2]，不传就交给 InitDefaultShellPlayer 自动探测
@@ -368,6 +366,10 @@ func main() {
 		log.Println("使用音乐播放器：", player.ShellPlayer)
 	}
 	conf.Init()
+	if conf.IsApp {
+		// 全屋同步补偿ms
+		app.SendLocal("DSEEK " + conf.Cfg.DefSeek)
+	}
 	app.SendEQ(conf.Cfg.Eq)
 	command.SetAIHandlers(xiaozhi.Wake, xiaozhi.Stop)
 	// 播放器一开始放歌就通知小智：这轮对话到此为止
