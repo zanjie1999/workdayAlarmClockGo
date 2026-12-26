@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "62.1"
+	VERSION  = "62.3"
 	lasthhmm = ""
 )
 
@@ -429,6 +429,7 @@ func main() {
 		conf.Port = fmt.Sprintf(":%d", port)
 		if conf.IsApp {
 			app.SendLocal("ECHO 访问http://" + ip + conf.Port)
+			app.SendLocal("PORT " + conf.Port)
 		}
 		fmt.Println("使用浏览器访问 http://" + ip + conf.Port + " 进入后台\n")
 		// 用 http.Server 是为了 ConnState：播放实时流时要拿 net.Conn
