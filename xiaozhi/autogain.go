@@ -19,7 +19,10 @@ import (
 //   - 噪声底掉下去立刻跟、往上爬极慢，风扇/空调这种稳态噪声会被认成底噪；
 //   - 升慢降快：要好听是反过来的，但这里的目标是峰值安全，不是听感；
 //   - 只提不降（增益 >= 0dB），压峰值交给末端软限幅——硬削在 Opus 里会炸；
-//   - 帧内过渡：升增益铺满整帧听不出台阶，降增益 5ms 内压到位（60ms 一帧取 1/4）。
+//   - 帧内过渡：升增益铺满整帧听不出台阶，降增益 5ms 内压到位（60ms 一帧取 1/4）；
+//   - 放大后的噪声底封顶（噪声底 + 增益 <= agcNoiseCeilingDB），安静段底噪不会被同一份
+//     人声增益一起顶到人声那么响；数字静音帧（采集启动/降噪垫的 0）不参与噪声底跟踪，
+//     否则噪声底会瞬间掉到 -120dB，后面的正常底噪全被误判成语音、增益直接顶满。
 const (
 	// agcTargetDB 语音段目标电平（dBFS）。ASR 端 -20~-26 都吃得下
 	agcTargetDB = -22.0
@@ -36,6 +39,11 @@ const (
 	// agcPeakCeilingDB 输出峰值上限。每帧用"天花板 - 本帧峰值"反推最大可用增益，
 	// 留 3dB 余量给帧内过渡和 Opus 的编码过冲
 	agcPeakCeilingDB = -3.0
+	// agcNoiseCeilingDB 放大后的噪声底上限（dBFS RMS）。配合 agcTargetDB=-22，
+	// 保证安静段底噪至少比人声低 18dB
+	agcNoiseCeilingDB = -40.0
+	// agcNoiseTrackGateDB 低于这个电平（dBFS RMS）的帧当作数字静音，不参与噪声底跟踪和语音判定
+	agcNoiseTrackGateDB = -90.0
 	// agcSoftKnee 软限幅拐点，约 -1.4dBFS
 	agcSoftKnee = 0.85
 	// agcSilenceDB 静音帧的电平下限，避免 log(0)
@@ -90,32 +98,47 @@ func peakDB(pcm []int16) float64 {
 }
 
 func (a *autoGain) update(level float64) {
-	// 噪声底：变低立刻跟上，变高每帧只爬一点点。
-	// 这样"一直有声音"不会把底噪慢慢顶到人声的位置，句间一停顿又回到真实值。
-	if !a.started {
-		a.noiseFloor = level
-		a.started = true
-	} else if level < a.noiseFloor {
-		a.noiseFloor = level
-	} else {
-		a.noiseFloor = math.Min(level, a.noiseFloor+agcNoiseRiseDB)
-	}
-	// 只有明显高于噪声底才当人在说话，安静段不参与增益计算
-	if level > a.noiseFloor+agcSpeechMarginDB {
-		target := agcTargetDB - level
-		if target < 0 {
-			target = 0
-		} else if target > agcMaxGainDB {
-			target = agcMaxGainDB
+	// 数字静音（采集刚启动、降噪模型预热垫的零）不能用来当噪声底：
+	// 否则噪声底会瞬间掉到 -120dB，之后的正常底噪全被当成语音，增益直接顶满
+	if level > agcNoiseTrackGateDB {
+		// 噪声底：变低立刻跟上，变高每帧只爬一点点。
+		// 这样"一直有声音"不会把底噪慢慢顶到人声的位置，句间一停顿又回到真实值。
+		if !a.started {
+			a.noiseFloor = level
+			a.started = true
+		} else if level < a.noiseFloor {
+			a.noiseFloor = level
+		} else {
+			a.noiseFloor = math.Min(level, a.noiseFloor+agcNoiseRiseDB)
 		}
-		switch {
-		case !a.converged:
-			a.gainDb = target
-			a.converged = true
-		case target > a.gainDb:
-			a.gainDb = math.Min(target, a.gainDb+agcRiseStepDB)
-		default:
-			a.gainDb = math.Max(target, a.gainDb-agcFallStepDB)
+		// 只有明显高于噪声底才当人在说话，安静段不参与增益计算
+		if level > a.noiseFloor+agcSpeechMarginDB {
+			target := agcTargetDB - level
+			if target < 0 {
+				target = 0
+			} else if target > agcMaxGainDB {
+				target = agcMaxGainDB
+			}
+			switch {
+			case !a.converged:
+				a.gainDb = target
+				a.converged = true
+			case target > a.gainDb:
+				a.gainDb = math.Min(target, a.gainDb+agcRiseStepDB)
+			default:
+				a.gainDb = math.Max(target, a.gainDb-agcFallStepDB)
+			}
+		}
+		// 噪声底天花板：放大后的底噪不许越过 agcNoiseCeilingDB，
+		// 配合人声目标 agcTargetDB，安静段底噪至少比人声低 18dB
+		byNoise := agcNoiseCeilingDB - a.noiseFloor
+		if byNoise < 0 {
+			byNoise = 0
+		} else if byNoise > agcMaxGainDB {
+			byNoise = agcMaxGainDB
+		}
+		if byNoise < a.gainDb {
+			a.gainDb = byNoise
 		}
 	}
 	// 峰值钳制：不管这一帧被判成语音还是音乐，乘上增益之后的峰值都不许越过天花板
