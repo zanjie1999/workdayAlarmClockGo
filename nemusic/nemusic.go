@@ -159,63 +159,126 @@ func PlaylistDownload(id string) {
 	}
 }
 
-// ---------------------------------------------------------------- 曲名
+// ---------------------------------------------------------------- 歌曲附加信息
 
-// songNameCache 曲名缓存：一次会话里同一首只查一次（查成功才缓存，失败下次还能重试）。
-// 循环播放同一首时不会重复发请求。
-var songNameCache sync.Map // id -> string
+// songMetaCache 歌曲附加信息缓存（歌名、封面）：一次会话里同一首只查一次
+// （查到东西才缓存，失败下次还能重试）。循环播放同一首时不会重复发请求。
+var songMetaCache sync.Map // id -> SongMeta
+
+// 本地路径和直链没有平台歌曲信息，不查也不缓存
+func validMetaID(id string) bool {
+	id = strings.TrimSpace(id)
+	return id != "" && !isLocalPath(id) && !strings.HasPrefix(id, "http")
+}
+
+func cachedMeta(id string) (SongMeta, bool) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return SongMeta{}, false
+	}
+	if v, ok := songMetaCache.Load(id); ok {
+		return v.(SongMeta), true
+	}
+	return SongMeta{}, false
+}
+
+// storeMeta 合并写入：新查到的非空字段覆盖旧值，空字段不清掉已经缓存的。
+func storeMeta(id string, m SongMeta) {
+	id = strings.TrimSpace(id)
+	if id == "" || (m.Name == "" && m.Cover == "") {
+		return
+	}
+	if old, ok := cachedMeta(id); ok {
+		if m.Name == "" {
+			m.Name = old.Name
+		}
+		if m.Cover == "" {
+			m.Cover = old.Cover
+		}
+	}
+	songMetaCache.Store(id, m)
+}
+
+// CachedSongMeta 只读附加信息缓存，不触发网络；没有返回 false。
+func CachedSongMeta(id string) (SongMeta, bool) { return cachedMeta(id) }
+
+// CachedSongName 只读曲名缓存，不触发网络；没有返回空串。
+func CachedSongName(id string) string {
+	m, _ := cachedMeta(id)
+	return m.Name
+}
+
+// CachedSongCover 只读封面缓存，不触发网络；没有返回空串。
+func CachedSongCover(id string) string {
+	m, _ := cachedMeta(id)
+	return m.Cover
+}
 
 // SongName 取当前来源的曲名，供外壳的 ECHO 显示。
 // 来源不支持 / 查询失败 / 本地路径 / 直链一律返回空串，调用方据此退回老文案
 // （"待播放 N" / "正在播放"），不能因为查不到名字影响播放。
 func SongName(id string) string {
 	id = strings.TrimSpace(id)
-	if id == "" || isLocalPath(id) || strings.HasPrefix(id, "http") {
+	if !validMetaID(id) {
 		return ""
 	}
-	if v, ok := songNameCache.Load(id); ok {
-		return v.(string)
+	if m, ok := cachedMeta(id); ok && m.Name != "" {
+		return m.Name
 	}
-	namer, ok := Current().(SongNamer)
+	infoer, ok := Current().(SongInfoer)
 	if !ok {
 		return "" // 这个平台没实现
 	}
-	name, err := namer.SongName(id)
+	info, err := infoer.SongInfo(id)
 	if err != nil {
 		log.Println("获取歌曲名出错", id, err)
 		return ""
 	}
-	if name != "" {
-		songNameCache.Store(id, name)
-	}
-	return name
+	storeMeta(id, info)
+	return CachedSongName(id)
 }
 
-// CachedSongName 只读曲名缓存，不触发网络；没有返回空串。
-func CachedSongName(id string) string {
-	if v, ok := songNameCache.Load(strings.TrimSpace(id)); ok {
-		return v.(string)
+// SongCover 取当前来源的歌曲封面图地址，查不到返回空串。
+// 来源不支持 / 查询失败 / 本地路径 / 直链一律返回空串，不能因为封面影响播放。
+func SongCover(id string) string {
+	id = strings.TrimSpace(id)
+	if !validMetaID(id) {
+		return ""
 	}
-	return ""
+	if m, ok := cachedMeta(id); ok && m.Cover != "" {
+		return m.Cover
+	}
+	infoer, ok := Current().(SongInfoer)
+	if !ok {
+		return ""
+	}
+	info, err := infoer.SongInfo(id)
+	if err != nil {
+		log.Println("获取歌曲封面出错", id, err)
+		return ""
+	}
+	storeMeta(id, info)
+	return CachedSongCover(id)
 }
 
 // SongNames 批量查曲名：先查缓存，剩下的按 SongNameBatch 个一组问平台；
-// 平台没有批量能力就退回逐首 SongName。查到的写缓存，查不到的留空下次还能重试。
+// 平台没有批量能力就退回逐首 SongName。查到的写缓存（顺带拿到的封面一起存），
+// 查不到的留空下次还能重试。
 func SongNames(ids []string) map[string]string {
 	out := make(map[string]string, len(ids))
 	seen := make(map[string]struct{}, len(ids))
 	pending := make([]string, 0, len(ids))
 	for _, raw := range ids {
 		id := strings.TrimSpace(raw)
-		if id == "" || isLocalPath(id) || strings.HasPrefix(id, "http") {
+		if !validMetaID(id) {
 			continue
 		}
 		if _, dup := seen[id]; dup {
 			continue
 		}
 		seen[id] = struct{}{}
-		if v, ok := songNameCache.Load(id); ok {
-			out[id] = v.(string)
+		if name := CachedSongName(id); name != "" {
+			out[id] = name
 			continue
 		}
 		pending = append(pending, id)
@@ -223,7 +286,7 @@ func SongNames(ids []string) map[string]string {
 	if len(pending) == 0 {
 		return out
 	}
-	namer, ok := Current().(BatchSongNamer)
+	infoer, ok := Current().(BatchSongInfoer)
 	if !ok {
 		for _, id := range pending {
 			if name := SongName(id); name != "" {
@@ -232,6 +295,14 @@ func SongNames(ids []string) map[string]string {
 		}
 		return out
 	}
+	mergeGot := func(got map[string]SongMeta) {
+		for id, m := range got {
+			storeMeta(id, m)
+			if name := CachedSongName(id); name != "" {
+				out[id] = name
+			}
+		}
+	}
 	for len(pending) > 0 {
 		n := SongNameBatch
 		if len(pending) < n {
@@ -239,17 +310,12 @@ func SongNames(ids []string) map[string]string {
 		}
 		chunk := pending[:n]
 		pending = pending[n:]
-		got, err := namer.SongNames(chunk)
+		got, err := infoer.SongInfos(chunk)
 		if err != nil {
-			log.Println("批量获取歌曲名出错", err)
-			continue
+			log.Println("批量获取歌曲信息出错", err)
 		}
-		for id, name := range got {
-			if name == "" {
-				continue
-			}
-			songNameCache.Store(id, name)
-			out[id] = name
+		if len(got) > 0 {
+			mergeGot(got)
 		}
 	}
 	return out

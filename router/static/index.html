@@ -344,13 +344,36 @@
                     var nowText = d.nowPlaying ? d.nowPlaying : '正在播放';
                     // 正在播放的歌名按当前平台跳对应网站，别再固定跳网易云
                     var nowLink = songLink(d.musicApi, d.nowId, d.nowUrl);
-                    var msg = (d.batLevel ? '电量 ' + d.batLevel.trim() + '%<br>' : '')
-                    + (d.stopUnix ? '将在 ' + new Date(d.stopUnix*1000).toLocaleString('af').split(' ')[1] + ' 后停止<br>' : '')
-                    + (d.skipAlarm ? '将跳过 ' + d.skipAlarm + ' 次闹钟<br>' : '')
-                    + (d.isStop ? '已停止播放' : d.isPaused ? '已暂停播放' : (d.isAlarm ? '闹钟 ' : '')
-                    + (d.playList && d.playList.length > 0 ? '待播放 '+d.playList.length + ' 首 ' : '')
-                    + (nowLink ? '<a href="' + nowLink + '" target="_blank">' + nowText + '</a>' : ''));
-                    document.getElementById('statusMsg').innerHTML = msg;
+                    var nowHtml = nowLink ? '<a href="' + nowLink + '" target="_blank">' + nowText + '</a>' : nowText;
+                    // 歌名/正在播放放最左边，其余信息接在后面
+                    var playMsg;
+                    if (d.isStop) {
+                        playMsg = '已停止播放';
+                    } else {
+                        playMsg = nowHtml
+                            + (d.isAlarm ? ' 闹钟' : '')
+                            + (d.isPaused ? ' 已暂停播放' : '')
+                            + (!d.isPaused && d.playList && d.playList.length > 0 ? ' 待播放 ' + d.playList.length + ' 首' : '');
+                    }
+                    var extraMsg = '';
+                    if (d.batLevel) extraMsg += '电量 ' + d.batLevel.trim() + '%';
+                    if (d.stopUnix) {
+                        extraMsg += (extraMsg ? '<br>' : '') + '将在 ' + new Date(d.stopUnix*1000).toLocaleString('af').split(' ')[1] + ' 后停止';
+                    }
+                    if (d.skipAlarm) {
+                        extraMsg += (extraMsg ? '<br>' : '') + '将跳过 ' + d.skipAlarm + ' 次闹钟';
+                    }
+                    var msg = playMsg + (extraMsg ? '<br>' + extraMsg : '');
+                    // 正在播放时左边显示固定大小的封面，右边文字，没有封面就只显示文字
+                    var cover = (!d.isStop && d.nowCover) ? String(d.nowCover) : '';
+                    var statusHtml = cover
+                        ? '<img class="status-cover" src="' + escapeHtml(cover) + '" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">'
+                        : '';
+                    statusHtml += '<div class="status-text">' + msg + '</div>';
+                    var statusEl = document.getElementById('statusMsg');
+                    // 有封面时文字靠左，不要跟着窄屏居中
+                    statusEl.className = 'status status-toggle' + (cover ? ' has-cover' : '');
+                    statusEl.innerHTML = statusHtml;
                     if (d.version) {
                         document.getElementById('ver').innerHTML = 'v' + d.version;
                     }

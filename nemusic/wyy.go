@@ -576,19 +576,19 @@ func (neteaseSource) Search(keyword string) ([]string, []string, error) {
 	return wyySearch(keyword)
 }
 
-// SongName 查单首歌名，走批量接口只带一个 id
-func (neteaseSource) SongName(id string) (string, error) {
-	m, err := neteaseSongNames([]string{id})
+// SongInfo 查单首歌名和封面，走批量接口只带一个 id
+func (neteaseSource) SongInfo(id string) (SongMeta, error) {
+	m, err := neteaseSongInfos([]string{id})
 	if err != nil {
-		return "", err
+		return SongMeta{}, err
 	}
 	return m[strings.TrimSpace(id)], nil
 }
 
-// SongNames 批量查歌名：song/detail 的 ids 参数本身就是数组，一次最多 SongNameBatch 个 id。
+// SongInfos 批量查歌名和封面：song/detail 的 ids 参数本身就是数组，一次最多 SongNameBatch 个 id。
 // 返回按 id 映射的结果（响应可能乱序、无效 id 会缺席，所以不能按下标对）。
-func (neteaseSource) SongNames(ids []string) (map[string]string, error) {
-	return neteaseSongNames(ids)
+func (neteaseSource) SongInfos(ids []string) (map[string]SongMeta, error) {
+	return neteaseSongInfos(ids)
 }
 
 var (
@@ -600,8 +600,8 @@ var (
 
 const neteaseNameMinGap = 200 * time.Millisecond
 
-func neteaseSongNames(ids []string) (map[string]string, error) {
-	out := make(map[string]string, len(ids))
+func neteaseSongInfos(ids []string) (map[string]SongMeta, error) {
+	out := make(map[string]SongMeta, len(ids))
 	wanted := make([]string, 0, len(ids))
 	seen := make(map[string]struct{}, len(ids))
 	for _, raw := range ids {
@@ -620,11 +620,12 @@ func neteaseSongNames(ids []string) (map[string]string, error) {
 	}
 	neteaseNameMu.Lock()
 	defer neteaseNameMu.Unlock()
-	// 拿到锁后再看一次缓存：前一个请求可能刚查完同一批
+	// 拿到锁后再看一次缓存：前一个请求可能刚查完同一批。
+	// 只有歌名和封面都有才跳过，缺封面时仍要再查一次。
 	nums := make([]string, 0, len(wanted))
 	for _, id := range wanted {
-		if name := CachedSongName(id); name != "" {
-			out[id] = name
+		if m, ok := cachedMeta(id); ok && m.Name != "" && m.Cover != "" {
+			out[id] = m
 			continue
 		}
 		nums = append(nums, id)
@@ -641,23 +642,23 @@ func neteaseSongNames(ids []string) (map[string]string, error) {
 			time.Sleep(wait)
 		}
 		neteaseNameLast = time.Now()
-		got, err := neteaseNameRequest(nums)
+		got, err := neteaseMetaRequest(nums)
 		if err == nil {
-			for id, name := range got {
-				out[id] = name
+			for id, m := range got {
+				out[id] = m
 			}
 			return out, nil
 		}
 		lastErr = err
-		log.Println("批量查歌曲名失败", err)
+		log.Println("批量查歌曲信息失败", err)
 	}
 	return out, lastErr
 }
 
-func neteaseNameRequest(nums []string) (map[string]string, error) {
-	out := make(map[string]string, len(nums))
+func neteaseMetaRequest(nums []string) (map[string]SongMeta, error) {
+	out := make(map[string]SongMeta, len(nums))
 	req := httpme.Httpme()
-	// 只等 3 秒：这个名字用来刷列表，卡住会拖慢翻页
+	// 只等 3 秒：这个名字/封面用来刷列表和当前播放，卡住会拖慢切歌和翻页
 	req.SetTimeout(3)
 	defer req.Close()
 	resp, err := req.Get("https://music.163.com/api/song/detail?ids="+url.QueryEscape("["+strings.Join(nums, ",")+"]"), httpme.Header{
@@ -678,24 +679,34 @@ func neteaseNameRequest(nums []string) (map[string]string, error) {
 		return nil, fmt.Errorf("接口没有返回歌曲信息")
 	}
 	for _, song := range j.Songs {
-		if song.ID <= 0 || song.Name == "" {
+		if song.ID <= 0 {
 			continue
 		}
-		artists := song.Artists
-		if len(artists) == 0 {
-			artists = song.Ar
+		var meta SongMeta
+		if song.Name != "" {
+			artists := song.Artists
+			if len(artists) == 0 {
+				artists = song.Ar
+			}
+			singers := make([]string, 0, len(artists))
+			for _, a := range artists {
+				singers = append(singers, a.Name)
+			}
+			meta.Name = songLabel(song.Name, singers)
 		}
-		singers := make([]string, 0, len(artists))
-		for _, a := range artists {
-			singers = append(singers, a.Name)
+		meta.Cover = strings.TrimSpace(song.Album.PicURL)
+		if meta.Cover == "" {
+			meta.Cover = strings.TrimSpace(song.Al.PicURL)
 		}
-		out[strconv.FormatInt(song.ID, 10)] = songLabel(song.Name, singers)
+		if meta.Name != "" || meta.Cover != "" {
+			out[strconv.FormatInt(song.ID, 10)] = meta
+		}
 	}
 	return out, nil
 }
 
-// song/detail 的歌名在 songs[].name，按 id 对回去；
-// 歌手字段有两个版本：老接口叫 artists，v3 叫 ar，都收着
+// song/detail 的歌名在 songs[].name，封面在 album.picUrl；
+// 歌手字段有两个版本：老接口叫 artists，v3 叫 ar；封面字段同理 album / al，都收着
 type wyySongDetail struct {
 	Code  int `json:"code"`
 	Songs []struct {
@@ -707,6 +718,12 @@ type wyySongDetail struct {
 		Ar []struct {
 			Name string `json:"name"`
 		} `json:"ar"`
+		Album struct {
+			PicURL string `json:"picUrl"`
+		} `json:"album"`
+		Al struct {
+			PicURL string `json:"picUrl"`
+		} `json:"al"`
 	} `json:"songs"`
 }
 
@@ -747,7 +764,7 @@ func wyyPlayListIDs(id string) ([]string, []string, string, error) {
 		idStr := strconv.FormatInt(t.ID, 10)
 		label := songLabel(t.Name, singers)
 		known[idStr] = label
-		songNameCache.Store(idStr, label)
+		storeMeta(idStr, SongMeta{Name: label})
 	}
 	names := make([]string, len(ids))
 	for i, idStr := range ids {

@@ -1049,6 +1049,7 @@ func Init(urlPrefix string) *gin.Engine {
 			"batLevel":   string(batLevel),
 			"nowId":      player.NowId,
 			"nowPlaying": player.NowPlaying,
+			"nowCover":   player.NowCoverURL(),
 			// 首页按当前平台拼正在播放歌曲的跳转链接
 			"musicApi":  conf.Cfg.MusicApi,
 			"volume":    player.NowVol,

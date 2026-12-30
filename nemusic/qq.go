@@ -9,12 +9,14 @@ package nemusic
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"workdayAlarmClock/conf"
 
 	"github.com/zanjie1999/httpme"
@@ -271,6 +273,100 @@ type qqSearchResp struct {
 // Search 搜索歌曲，取第一页
 func (qqSource) Search(keyword string) ([]string, []string, error) {
 	return qqSearch(keyword)
+}
+
+// SongInfo 查单首歌名和封面：详情接口带 album.mid，封面按 QQ 音乐固定的专辑图地址拼
+func (qqSource) SongInfo(id string) (SongMeta, error) {
+	return qqSongInfo(id)
+}
+
+// SongInfos 批量查歌名和封面：QQ 详情接口一次只认一个 songmid，逐个查，失败的跳过
+func (qqSource) SongInfos(ids []string) (map[string]SongMeta, error) {
+	out := make(map[string]SongMeta, len(ids))
+	var lastErr error
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		m, err := qqSongInfo(id)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if m.Name == "" && m.Cover == "" {
+			continue
+		}
+		out[id] = m
+	}
+	if len(out) == 0 && lastErr != nil {
+		return out, lastErr
+	}
+	return out, nil
+}
+
+type qqSongInfoResp struct {
+	Code int `json:"code"`
+	Data []struct {
+		Mid    string `json:"mid"`
+		Name   string `json:"name"`
+		Singer []struct {
+			Name string `json:"name"`
+		} `json:"singer"`
+		Album struct {
+			Mid string `json:"mid"`
+		} `json:"album"`
+	} `json:"data"`
+}
+
+// qqSongCoverURL QQ 音乐专辑封面固定地址，albummid 为空就没有封面
+func qqSongCoverURL(albumMid string) string {
+	albumMid = strings.TrimSpace(albumMid)
+	if albumMid == "" {
+		return ""
+	}
+	return "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMid + ".jpg"
+}
+
+// qqSongInfo 请求单曲详情，拿歌名和专辑 mid 拼封面
+func qqSongInfo(mid string) (SongMeta, error) {
+	mid = strings.TrimSpace(mid)
+	if mid == "" {
+		return SongMeta{}, fmt.Errorf("歌曲id为空")
+	}
+	target := qqSongDetailAPI + "?songmid=" + url.QueryEscape(mid) + "&format=json&platform=yqq&inCharset=utf8&outCharset=utf-8"
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return SongMeta{}, fmt.Errorf("构造歌曲详情请求失败: %w", err)
+	}
+	req.Header.Set("Referer", qqReferer)
+	req.Header.Set("Cookie", conf.Cfg.Cookie)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return SongMeta{}, fmt.Errorf("请求歌曲详情出错: %w", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return SongMeta{}, fmt.Errorf("读取歌曲详情失败: %w", err)
+	}
+	var j qqSongInfoResp
+	if err := json.Unmarshal(body, &j); err != nil {
+		return SongMeta{}, fmt.Errorf("歌曲详情解析失败: %w", err)
+	}
+	if j.Code != 0 || len(j.Data) == 0 {
+		return SongMeta{}, fmt.Errorf("没查到歌曲信息，code=%d", j.Code)
+	}
+	item := j.Data[0]
+	meta := SongMeta{Cover: qqSongCoverURL(item.Album.Mid)}
+	if item.Name != "" {
+		singers := make([]string, 0, len(item.Singer))
+		for _, a := range item.Singer {
+			singers = append(singers, a.Name)
+		}
+		meta.Name = songLabel(item.Name, singers)
+	}
+	return meta, nil
 }
 
 func (qqSource) PlayList(id string) ([]string, []string, string, bool) {

@@ -519,6 +519,10 @@ func (kugouSource) MusicURL(id, quality string) (string, error) {
 	if err := kugouGetWith(target, "https://m.kugou.com/", &j); err != nil {
 		return "", err
 	}
+	// 接口顺手带回歌名和封面，先存缓存，马上取封面就不用再请求一次
+	if meta := kugouMetaFromSongInfo(j); meta.Name != "" || meta.Cover != "" {
+		storeMeta(id, meta)
+	}
 	if j.URL != "" {
 		return j.URL, nil
 	}
@@ -532,12 +536,91 @@ func (kugouSource) MusicURL(id, quality string) (string, error) {
 }
 
 type kugouSongInfoResp struct {
-	Status   int    `json:"status"`
-	ErrCode  int    `json:"errcode"`
-	URL      string `json:"url"`
-	FileName string `json:"fileName"`
+	Status     int    `json:"status"`
+	ErrCode    int    `json:"errcode"`
+	URL        string `json:"url"`
+	FileName   string `json:"fileName"`
+	SongName   string `json:"songName"`
+	SingerName string `json:"singerName"`
+	AuthorName string `json:"author_name"`
+	AlbumImg   string `json:"album_img"`
+	TransParam struct {
+		UnionCover string `json:"union_cover"`
+	} `json:"trans_param"`
 	// backup_url 为空时是 {}，有地址时是数组，只能按原始字节判断
 	Backup json.RawMessage `json:"backup_url"`
+}
+
+// kugouSongInfoResp 里的附加信息转成统一的歌名/封面，接口没给就留空
+func kugouMetaFromSongInfo(j kugouSongInfoResp) SongMeta {
+	var meta SongMeta
+	meta.Name = strings.TrimSpace(j.FileName)
+	if meta.Name == "" && strings.TrimSpace(j.SongName) != "" {
+		singers := make([]string, 0, 1)
+		if a := strings.TrimSpace(j.AuthorName); a != "" {
+			singers = append(singers, a)
+		} else if s := strings.TrimSpace(j.SingerName); s != "" {
+			singers = append(singers, s)
+		}
+		meta.Name = songLabel(j.SongName, singers)
+	}
+	meta.Cover = kugouCoverURL(j.AlbumImg)
+	if meta.Cover == "" {
+		meta.Cover = kugouCoverURL(j.TransParam.UnionCover)
+	}
+	return meta
+}
+
+// kugouCoverURL 酷狗封面地址里的 {size} 是尺寸占位，和网页端一样换成 400
+func kugouCoverURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	return strings.ReplaceAll(raw, "{size}", "400")
+}
+
+// SongInfo 查单首歌名和封面，和播放地址走同一个 getSongInfo 接口
+func (kugouSource) SongInfo(id string) (SongMeta, error) {
+	hash, _ := splitKugouID(id)
+	if hash == "" {
+		return SongMeta{}, fmt.Errorf("歌曲id为空")
+	}
+	target := "https://m.kugou.com/app/i/getSongInfo.php?cmd=playInfo&hash=" + url.QueryEscape(hash)
+	var j kugouSongInfoResp
+	if err := kugouGetWith(target, "https://m.kugou.com/", &j); err != nil {
+		return SongMeta{}, err
+	}
+	meta := kugouMetaFromSongInfo(j)
+	if meta.Name == "" && meta.Cover == "" {
+		return SongMeta{}, fmt.Errorf("接口没有返回歌曲信息")
+	}
+	return meta, nil
+}
+
+// SongInfos 批量查歌名和封面：getSongInfo 一次只认一个 hash，逐个查，失败的跳过
+func (kugouSource) SongInfos(ids []string) (map[string]SongMeta, error) {
+	out := make(map[string]SongMeta, len(ids))
+	var lastErr error
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		m, err := (kugouSource{}).SongInfo(id)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		if m.Name == "" && m.Cover == "" {
+			continue
+		}
+		out[id] = m
+	}
+	if len(out) == 0 && lastErr != nil {
+		return out, lastErr
+	}
+	return out, nil
 }
 
 // kugouBackupURLs 备用地址是数组时才解析，空对象直接忽略

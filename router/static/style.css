@@ -370,6 +370,31 @@ a, button, label, select, input {
     font-size: 16px;
     line-height: 1.7;
     word-wrap: break-word;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+/* 正在播放封面：固定尺寸，把状态栏撑高一点，左图右文 */
+.status-cover {
+    width: 64px;
+    height: 64px;
+    flex: 0 0 64px;
+    border-radius: 10px;
+    -webkit-border-radius: 10px;
+    object-fit: cover;
+    background-color: #f0f1f5;
+    display: block;
+}
+
+.status-text {
+    flex: 1;
+    min-width: 0;
+}
+
+/* 有封面时文字靠左，不要跟着窄屏居中 */
+.status.has-cover {
+    text-align: left;
 }
 
 .status a {
