@@ -32,7 +32,7 @@ import (
 )
 
 var (
-	VERSION  = "63.3"
+	VERSION  = "63.5"
 	lasthhmm = ""
 )
 
@@ -387,6 +387,8 @@ func main() {
 	if player.EQActive() {
 		log.Println("均衡器已启用")
 	}
+	// Linux 启动后延迟设默认音量：开机时系统混音器一般是满的
+	player.ScheduleDefaultVolume(conf.Cfg.VolDefault)
 	// 小智语音助手：配置里开着就后台连上，不阻塞启动
 	if !conf.IsApp && conf.Cfg.Xiaozhi.Enabled {
 		if err := xiaozhi.Start(xiaozhi.Options{

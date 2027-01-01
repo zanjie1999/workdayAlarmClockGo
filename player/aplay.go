@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/hajimehoshi/go-mp3"
 	"github.com/zanjie1999/httpme"
@@ -762,4 +763,17 @@ func runAmixer(value string) error {
 		}
 	}
 	return fmt.Errorf("amixer Master/PCM/Speaker: %w", lastErr)
+}
+
+// ScheduleDefaultVolume 启动后延迟一会儿再把系统音量设成默认值：
+// Linux 开机后混音器通常停在满格，等声卡/音频服务就绪后再设才有效。
+// 等待期间如果已经开始出声（闹钟、手动点播），就不再覆盖当前音量。
+func ScheduleDefaultVolume(value string) {
+	go func() {
+		time.Sleep(10 * time.Second)
+		if IsAlarm || !IsStop {
+			return
+		}
+		SetVol(value)
+	}()
 }

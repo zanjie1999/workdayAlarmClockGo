@@ -69,7 +69,7 @@
         <form class="card line-card" action="/playlist" method="get" id="playlistForm" onsubmit="return playlist()">
             <div class="line">
                 <span class="line-btn"><button type="submit">播放歌单</button></span>
-                <span class="line-input"><input type="text" name="id" id="playlistId" placeholder="歌单id或分享链接" value="21777546"></span>
+                <span class="line-input"><input type="text" name="id" id="playlistId" placeholder="支持歌单id/分享链接/本地路径" value="21777546"></span>
                 <span class="line-tail line-tail-wide">
                     <select name="random">
                         <option value="0">顺序播放</option>
@@ -82,7 +82,7 @@
         <form class="card line-card" action="/playmusic" method="get" id="playmusicForm" onsubmit="return playmusic()">
             <div class="line">
                 <span class="line-btn"><button type="submit">播放歌曲</button></span>
-                <span class="line-input"><input type="text" name="id" id="playmusicId" placeholder="歌曲id或分享链接" value="2604307454"></span>
+                <span class="line-input"><input type="text" name="id" id="playmusicId" placeholder="支持歌曲id/分享链接" value="2604307454"></span>
                 <span class="line-tail"><label>循环 <input type="checkbox" name="loopMode" id="loopMode" value="0"></label></span>
             </div>
         </form>
@@ -258,9 +258,14 @@
                     queueRev = d.rev;
                     queueFirst = d.first;
                     queueTotal = d.total;
+                    // 切歌后上方正在播放的显示要立刻刷新；先同步轮询基线，
+                    // 免得 getStatus 里判定队列变了又把列表重拉一遍
+                    statusQueueRev = d.rev;
+                    statusQueueIdx = d.first;
                 }
                 renderQueue();
                 loadQueuePage();
+                getStatus();
             };
             xhr.send(JSON.stringify({rev: queueRev, index: index}));
         }
@@ -345,31 +350,33 @@
                     // 正在播放的歌名按当前平台跳对应网站，别再固定跳网易云
                     var nowLink = songLink(d.musicApi, d.nowId, d.nowUrl);
                     var nowHtml = nowLink ? '<a href="' + nowLink + '" target="_blank">' + nowText + '</a>' : nowText;
-                    // 歌名/正在播放放最左边，其余信息接在后面
-                    var playMsg;
-                    if (d.isStop) {
-                        playMsg = '已停止播放';
-                    } else {
-                        playMsg = nowHtml
-                            + (d.isAlarm ? ' 闹钟' : '')
-                            + (d.isPaused ? ' 已暂停播放' : '')
-                            + (!d.isPaused && d.playList && d.playList.length > 0 ? ' 待播放 ' + d.playList.length + ' 首' : '');
+                    // 第一行只放歌名（停止时放「已停止播放」），独占一行
+                    var titleHtml = d.isStop ? '已停止播放' : nowHtml;
+                    // 其余状态、待播放、电量都接在第二行，整行不折行
+                    var metaParts = [];
+                    if (!d.isStop) {
+                        if (d.isAlarm) metaParts.push('闹钟');
+                        if (d.isPaused) metaParts.push('已暂停播放');
+                        else if (d.playList && d.playList.length > 0) metaParts.push('待播放 ' + d.playList.length + ' 首');
                     }
-                    var extraMsg = '';
-                    if (d.batLevel) extraMsg += '电量 ' + d.batLevel.trim() + '%';
+                    if (d.batLevel) metaParts.push('电量 ' + d.batLevel.trim() + '%');
+                    var extraLines = '';
                     if (d.stopUnix) {
-                        extraMsg += (extraMsg ? '<br>' : '') + '将在 ' + new Date(d.stopUnix*1000).toLocaleString('af').split(' ')[1] + ' 后停止';
+                        extraLines += '<div class="status-meta">将在 ' + new Date(d.stopUnix*1000).toLocaleString('af').split(' ')[1] + ' 后停止</div>';
                     }
                     if (d.skipAlarm) {
-                        extraMsg += (extraMsg ? '<br>' : '') + '将跳过 ' + d.skipAlarm + ' 次闹钟';
+                        extraLines += '<div class="status-meta">将跳过 ' + d.skipAlarm + ' 次闹钟</div>';
                     }
-                    var msg = playMsg + (extraMsg ? '<br>' + extraMsg : '');
                     // 正在播放时左边显示固定大小的封面，右边文字，没有封面就只显示文字
                     var cover = (!d.isStop && d.nowCover) ? String(d.nowCover) : '';
                     var statusHtml = cover
                         ? '<img class="status-cover" src="' + escapeHtml(cover) + '" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">'
                         : '';
-                    statusHtml += '<div class="status-text">' + msg + '</div>';
+                    statusHtml += '<div class="status-text">'
+                        + '<div class="status-title">' + titleHtml + '</div>'
+                        + (metaParts.length ? '<div class="status-meta">' + metaParts.join(' ') + '</div>' : '')
+                        + extraLines
+                        + '</div>';
                     var statusEl = document.getElementById('statusMsg');
                     // 有封面时文字靠左，不要跟着窄屏居中
                     statusEl.className = 'status status-toggle' + (cover ? ' has-cover' : '');

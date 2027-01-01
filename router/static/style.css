@@ -392,6 +392,16 @@ a, button, label, select, input {
     min-width: 0;
 }
 
+/* 歌名单独一行；待播放/电量那行整行不折行 */
+.status-title {
+    display: block;
+}
+
+.status-meta {
+    display: block;
+    white-space: nowrap;
+}
+
 /* 有封面时文字靠左，不要跟着窄屏居中 */
 .status.has-cover {
     text-align: left;

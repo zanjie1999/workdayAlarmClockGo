@@ -31,3 +31,5 @@ func setPlatformVolume(string) error {
 func changePlatformVolume(string) error {
 	return nil
 }
+
+func ScheduleDefaultVolume(string) {}
