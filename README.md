@@ -449,6 +449,9 @@ ln -s ../init.d/weston S09weston
 ```
 
 ### AKU音箱
+支持LVGL，具体安装方法请看[workdayAlarmClock-lvgl](https://github.com/zanjie1999/workdayAlarmClock-lvgl)  
+支持语音唤醒，具体安装方法请看[aku-voicewake-btspeaker](https://github.com/zanjie1999/aku-voicewake-btspeaker)，Web的语音唤醒开关是无效的  
+
 先配置好网络  
 ```
 cat << SPARKLE > /etc/wifi/wpa_supplicant.conf
@@ -694,6 +697,8 @@ sed -i '/^exit 0/i nice -n 19 /root/workdayAlarmClock/timeDisplay.sh &' /etc/rc.
 
 
 ### 任你说DSVD(移动定制小度小屏音箱)
+支持LVGL，具体安装方法请看[workdayAlarmClock-lvgl](https://github.com/zanjie1999/workdayAlarmClock-lvgl)  
+
 他没有aplay和amixer，于是我改了下加了直接用cgo调用alsa的功能，编译环境非常复杂，编译了11次，弄了一晚上终于成功了
 联网
 ```
